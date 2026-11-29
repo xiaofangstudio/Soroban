@@ -63,7 +63,7 @@ const toolbar = await page.evaluate(() => {
   };
 });
 assert.ok(toolbar.rect, "格式工具栏未挂载");
-assert.equal(toolbar.buttons, 11);
+assert.equal(toolbar.buttons, 13);
 assert.equal(toolbar.overflow, false);
 assert.ok(toolbar.lastRight <= 1280, "工具栏越界");
 
@@ -279,7 +279,7 @@ const narrow = await page.evaluate(() => {
 assert.equal(narrow.width, 900);
 assert.equal(narrow.overflow, false);
 assert.ok(narrow.lastRight <= 900, "窄窗工具栏越界");
-assert.equal(narrow.buttons, 11);
+assert.equal(narrow.buttons, 13);
 await page.screenshot({ path: path.join(out, "230-toolbar-900.png") });
 
 await page.evaluate(() => window.__soroban.selectRange(0, 0, 12, 2));

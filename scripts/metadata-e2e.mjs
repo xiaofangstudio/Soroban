@@ -49,6 +49,10 @@ async function openDoc(file, { reload = false, tab = "月度", clear = false } =
   }, tab);
   await sleep(900);
   await page.waitForFunction(() => !document.querySelector(".sheet-loading"), { timeout: 30000 });
+  await page.evaluate(() => {
+    const tab = [...document.querySelectorAll(".ribbon-tabs button")].find((x) => x.textContent.trim() === "开始");
+    tab?.click();
+  });
 }
 
 async function openConditionalMenu() {

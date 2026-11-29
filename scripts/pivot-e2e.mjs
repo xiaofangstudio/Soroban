@@ -115,7 +115,8 @@ await openSource();
 const compact = await page.evaluate(() => {
   const element = document.querySelector(".pivot-panel");
   const rect = element.getBoundingClientRect();
-  return { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height), scroll: element.scrollHeight, client: element.clientHeight, statusHidden: getComputedStyle(document.querySelector(".data-status")).display };
+  const ds = document.querySelector(".data-status");
+  return { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height), scroll: element.scrollHeight, client: element.clientHeight, statusHidden: ds ? getComputedStyle(ds).display : null };
 });
 await page.screenshot({ path: path.join(out, "904-pivot-900.png") });
 await page.setViewport({ width: 1280, height: 820, deviceScaleFactor: 1 });

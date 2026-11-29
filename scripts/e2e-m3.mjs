@@ -57,6 +57,11 @@ async function open(file, { width = 1280, height = 800, clear = true, tab = "订
 }
 
 async function clickData(label) {
+  await page.evaluate(() => {
+    const tab = [...document.querySelectorAll(".ribbon-tabs button")].find((x) => x.textContent.trim() === "数据");
+    tab?.click();
+  });
+  await sleep(220);
   await page.evaluate((text) => {
     const button = [...document.querySelectorAll(".data-btn")].find((item) => {
       const value = item.textContent?.trim() || "";
@@ -106,6 +111,11 @@ function rectOf(element) {
 // 1. 数据工具栏 + 排序 + 公式随行
 errors = [];
 await open(fixture);
+await page.evaluate(() => {
+  const tab = [...document.querySelectorAll(".ribbon-tabs button")].find((x) => x.textContent.trim() === "数据");
+  tab?.click();
+});
+await sleep(300);
 const toolbar = await page.evaluate(() => {
   const data = document.querySelector(".data-toolbar")?.getBoundingClientRect();
   const fmt = document.querySelector(".fmt-toolbar")?.getBoundingClientRect();
@@ -118,8 +128,10 @@ const toolbar = await page.evaluate(() => {
     buttons: document.querySelectorAll(".data-btn").length,
   };
 });
+// 1.3 ribbon 基线：功能区容器高 74px（上下内边距 6+4），数据工具栏在 ribbon 内
+// 拉伸填满，实测高度约 63–64px（详见 BUILD.md「1.3 ribbon 高度基线」）。
 assert.ok(toolbar.data, "数据工具栏未挂载");
-assert.ok(toolbar.data.height >= 28 && toolbar.data.height <= 42, "数据工具栏高度异常");
+assert.ok(toolbar.data.height >= 60 && toolbar.data.height <= 66, `数据工具栏高度异常：${toolbar.data.height}`);
 assert.ok(toolbar.data.y >= (toolbar.fmtBottom ?? 0) - 1, "数据工具栏与格式工具栏重叠");
 assert.ok(toolbar.data.bottom <= (toolbar.fxTop ?? 0) + 1, "数据工具栏压住公式栏");
 assert.equal(toolbar.overflow, false);
@@ -395,6 +407,11 @@ assert.deepEqual(errors, []);
 // 7. 900 × 620 窄窗：工具栏、排序/筛选/冻结/工作表弹层不越界
 errors = [];
 await open(fixture, { width: 900, height: 620 });
+await page.evaluate(() => {
+  const tab = [...document.querySelectorAll(".ribbon-tabs button")].find((x) => x.textContent.trim() === "数据");
+  tab?.click();
+});
+await sleep(220);
 const narrow = await page.evaluate(() => {
   const data = document.querySelector(".data-toolbar")?.getBoundingClientRect();
   const fmt = document.querySelector(".fmt-toolbar")?.getBoundingClientRect();
@@ -409,7 +426,7 @@ const narrow = await page.evaluate(() => {
 assert.equal(narrow.width, 900);
 assert.equal(narrow.overflow, false);
 assert.ok(narrow.data.right <= 900);
-assert.ok(narrow.data.height <= 42);
+assert.ok(narrow.data.height <= 66);
 await page.screenshot({ path: path.join(out, "313-toolbar-900.png") });
 
 await clickData("排序");

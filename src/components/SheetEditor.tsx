@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { ReactNode } from "react";
 import { createUniver, LocaleType, mergeLocales } from "@univerjs/presets";
 import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import UniverPresetSheetsCoreZhCN from "@univerjs/preset-sheets-core/locales/zh-CN";
@@ -23,6 +24,7 @@ import type { FUniver } from "@univerjs/presets";
 import type { FRange, FWorkbook, FWorksheet } from "@univerjs/sheets/facade";
 import type { IWorkbookData } from "@univerjs/core";
 import { WrapStrategy } from "@univerjs/core";
+import { IDefinedNamesService, Lexer, LexerTreeBuilder, IFormulaCurrentConfigService } from "@univerjs/engine-formula";
 import LuckyExcel from "@mertdeveci55/univer-import-export";
 import { FORMULA_COUNT, searchFormulas, suggestFormulas } from "../lib/formulas";
 import type { FormulaInfo } from "../lib/formulas";
@@ -78,6 +80,21 @@ import type {
 } from "./DataToolbar";
 import { FormulaHelper } from "./FormulaHelper";
 import { FormatToolbar } from "./FormatToolbar";
+import type { BrushMode } from "./FormatToolbar";
+import { StyleLibraryPanel } from "./StyleLibraryPanel";
+import { NameManagerPanel } from "./NameManagerPanel";
+import {
+  applySnapshot,
+  captureSnapshot,
+  loadNamedStyles,
+  makeStyleId,
+  normalizeNamedStyles,
+  saveNamedStyles,
+  styleStorageKey,
+  validateStyleName,
+} from "../lib/namedStyles";
+import type { NamedCellStyle, NamedStyleSnapshot } from "../lib/namedStyles";
+import { IconFolder, IconGrid, IconPlus, IconPrint, IconSave, IconSearch } from "./Icons";
 import type { FormatCommand, FormatState } from "./FormatToolbar";
 import { PrintStudio } from "./PrintStudio";
 import {
@@ -97,8 +114,47 @@ import {
   writeValidationRecords,
 } from "../lib/validationIO";
 import type { SheetValidationRecords } from "../lib/validationIO";
+import {
+  makeDefinedNameId,
+  normalizeRef,
+  readDefinedNames,
+  validateDefinedNameName,
+  validateDefinedNameRef,
+  writeDefinedNames,
+} from "../lib/definedNames";
+import type { DefinedNameEntry } from "../lib/definedNames";
 import type { FDataValidation } from "@univerjs/sheets-data-validation/facade";
 import type { WorkbookMeta } from "../lib/workbookMeta";
+
+/**
+ * 从 Univer 注入器解析撤销 / 重做服务。
+ * 门面（FUniver）没有暴露该服务，而 core 也未把 `IUndoRedoService` 标识作为值导出；
+ * 注入器的依赖表以标识对象为键，这里按标识的名称（`toString`）在已注册键中找回原始标识，
+ * 避免再次 `createIdentifier` 触发红迪“标识已存在”的控制台告警。
+ */
+type UndoRedoGroupService = {
+  beginUndoRedoGroup: (unitId: string, groupId: string, mode?: "replace" | "append") => {
+    dispose: () => void;
+  };
+};
+
+function resolveUndoRedoService(
+  injector: { get: (id: unknown) => unknown } | null | undefined,
+): UndoRedoGroupService | null {
+  if (!injector) return null;
+  try {
+    const collection = (injector as unknown as { dependencyCollection?: { dependencyMap?: Map<unknown, unknown> } })
+      .dependencyCollection;
+    const map = collection?.dependencyMap;
+    if (!map) return null;
+    const key = [...map.keys()].find((item) => String(item) === "univer.undo-redo.service");
+    if (!key) return null;
+    return injector.get(key) as UndoRedoGroupService;
+  } catch {
+    return null;
+  }
+}
+
 
 const VALIDATION_TYPE_LABEL: Record<string, string> = {
   list: "下拉列表",
@@ -233,6 +289,7 @@ export type EditorHandle = {
   setSheetColor: (sheetId: string, color: string) => boolean;
   sheetTabs: () => { id: string; name: string; color?: string }[];
   duplicateSheet: () => string | null;
+  addSheet: () => void;
   deleteSheet: () => boolean;
   csvText: () => string;
   hiddenRows: () => number;
@@ -251,6 +308,25 @@ export type EditorHandle = {
       pages: { number: number; total: number; rows: number; width: number; firstCell: string }[];
     } | null;
   };
+  listStyles: () => NamedCellStyle[];
+  applyFormat: (command: FormatCommand) => void;
+  saveStyle: (name: string) => { ok: boolean; message: string };
+  applyStyle: (id: string) => { ok: boolean; message: string };
+  renameStyle: (id: string, name: string) => { ok: boolean; message: string };
+  deleteStyle: (id: string) => { ok: boolean; message: string };
+  listDefinedNames: () => DefinedNameEntry[];
+  saveDefinedName: (name: string, ref: string) => { ok: boolean; message: string };
+  renameDefinedName: (id: string, name: string) => { ok: boolean; message: string };
+  deleteDefinedName: (id: string) => { ok: boolean; message: string };
+  setCell: (row: number, column: number, text: string) => void;
+  namesPanelOpen: () => boolean;
+  openNames: () => void;
+      debugDn: () => unknown;
+      debugLexer: (formula: string) => unknown;
+  brushState: () => { mode: BrushMode; source: string };
+  armBrush: (mode: "single" | "locked") => { ok: boolean; message: string };
+  cancelBrush: () => void;
+  stylesPanelOpen: () => boolean;
 };
 
 type Props = {
@@ -259,6 +335,7 @@ type Props = {
   name: string;
   bytes: Uint8Array | null;
   dark: boolean;
+  ribbonTab: string;
   initialRows?: CsvCell[][] | null;
   initialSheetName?: string;
   onReady: (sheets: number) => void;
@@ -268,6 +345,7 @@ type Props = {
   onInfo: (message: string) => void;
   onCsvImport: () => void;
   onCsvExport: () => void;
+  onSave: () => void;
   onState: (state: "loading" | "ready" | "error", message?: string) => void;
 };
 
@@ -609,13 +687,41 @@ function fitWrappedRows(sheet: FWorksheet, range: FRange): void {
   }
 }
 
+function RibbonGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="rb-group">
+      <div className="rb-group-body">{children}</div>
+      <span className="rb-group-label">{label}</span>
+    </div>
+  );
+}
+
+function RibbonButton({ icon, label, onClick, active = false, disabled = false }: { icon: ReactNode; label: string; onClick: () => void; active?: boolean; disabled?: boolean }) {
+  return (
+    <button className={`rb-large${active ? " active" : ""}`} onClick={onClick} disabled={disabled} title={label}>
+      {icon}
+      <span>{label}</span>
+    </button>
+  );
+}
+
+function RibbonChoice({ label, onClick, active = false, disabled = false }: { label: string; onClick: () => void; active?: boolean; disabled?: boolean }) {
+  return (
+    <button className={`rb-choice${active ? " active" : ""}`} onClick={onClick} disabled={disabled}>
+      {label}
+    </button>
+  );
+}
+
 export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
-  { docKey, docPath, name, bytes, dark, initialRows, initialSheetName, onReady, onSheetCount, onDirty, onError, onInfo, onCsvImport, onCsvExport, onState },
+  { docKey, docPath, name, bytes, dark, ribbonTab, initialRows, initialSheetName, onReady, onSheetCount, onDirty, onError, onInfo, onCsvImport, onCsvExport, onSave, onState },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<FUniver | null>(null);
+  // 保留 Univer 实例以便拿到注入器、访问未在门面暴露的撤销分组服务。
+  const univerRef = useRef<{ __getInjector: () => { get: (id: unknown) => unknown } } | null>(null);
   const bookRef = useRef<FWorkbook | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingText, setLoadingText] = useState("正在准备表格…");
@@ -657,6 +763,11 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
   const [charts, setCharts] = useState<ChartSpec[]>([]);
   const [comments, setComments] = useState<CellComment[]>([]);
   const [images, setImages] = useState<SheetImage[]>([]);
+  const [namedStyles, setNamedStyles] = useState<NamedCellStyle[]>([]);
+  const [styleLibraryOpen, setStyleLibraryOpen] = useState(false);
+  const [definedNames, setDefinedNames] = useState<DefinedNameEntry[]>([]);
+  const [nameManagerOpen, setNameManagerOpen] = useState(false);
+  const [brushMode, setBrushMode] = useState<BrushMode>("off");
   const [commentOpen, setCommentOpen] = useState(false);
   const [activeRow, setActiveRow] = useState(0);
   const [activeColumn, setActiveColumn] = useState(0);
@@ -674,6 +785,10 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
   const printKeyRef = useRef(printStorageKey(docPath, name));
   const commentKeyRef = useRef(commentStorageKey(docPath, name));
   const imageKeyRef = useRef(imageStorageKey(docPath, name));
+  const styleKeyRef = useRef(styleStorageKey(docPath, name));
+  const brushSnapshotRef = useRef<NamedStyleSnapshot | null>(null);
+  const brushSourceRef = useRef("");
+  const brushModeRef = useRef<BrushMode>("off");
   const filterScopeRef = useRef<FilterScope | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const skipSelectRef = useRef(false);
@@ -970,9 +1085,13 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
     printKeyRef.current = printStorageKey(docPath, name);
     commentKeyRef.current = commentStorageKey(docPath, name);
     imageKeyRef.current = imageStorageKey(docPath, name);
+    styleKeyRef.current = styleStorageKey(docPath, name);
     setCharts(loadCharts(key));
     setComments(loadComments(commentKeyRef.current));
     setImages(loadImages(imageKeyRef.current));
+    setNamedStyles(loadNamedStyles(styleKeyRef.current));
+    setDefinedNames([]);
+    setNameManagerOpen(false);
     setPrintSettings(loadPrintSettings(printKeyRef.current));
     setPrintOpen(false);
     setPrintPreview(null);
@@ -1170,6 +1289,235 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
     },
     [activeRange, formatState.bold, formatState.italic, formatState.underline],
   );
+
+  const updateNamedStyles = useCallback((next: NamedCellStyle[]) => {
+    setNamedStyles(next);
+    saveNamedStyles(styleKeyRef.current, next);
+  }, []);
+
+  /**
+   * 一次套用 / 一次格式刷合并为一条撤销记录：
+   * 所有格式 setter 在同一个 `beginUndoRedoGroup` 作用域内执行，
+   * 撤销服务把这些命令产生的撤销 / 重做变更归并到同一个分组项里，
+   * 用户按一次 Ctrl+Z 即可回退整次套用，重做一次完整恢复。
+   */
+  const applySnapshotToRange = useCallback((range: FRange, snapshot: NamedStyleSnapshot) => {
+    const unitId = apiRef.current?.getActiveWorkbook()?.getId() ?? "";
+    let closeGroup: (() => void) | null = null;
+    try {
+      const injector = univerRef.current?.__getInjector?.();
+      const undoRedo = resolveUndoRedoService(injector);
+      if (undoRedo && unitId) {
+        const disposable = undoRedo.beginUndoRedoGroup(unitId, `soroban-style-${Date.now()}-${Math.random()}`, "append");
+        closeGroup = () => disposable?.dispose();
+      }
+      applySnapshot(range as unknown as Parameters<typeof applySnapshot>[0], snapshot);
+      const api = apiRef.current;
+      if (api && snapshot.border !== "mixed") {
+        const type = snapshot.border === "all" ? api.Enum.BorderType.ALL : api.Enum.BorderType.NONE;
+        range.setBorder(type, api.Enum.BorderStyleTypes.THIN, snapshot.borderColor || "#b9cdc2");
+      }
+    } finally {
+      closeGroup?.();
+    }
+  }, []);
+
+  const saveStyleFromSelection = useCallback(
+    (rawName: string): { ok: boolean; message: string } => {
+      const range = activeRange();
+      if (!range) return { ok: false, message: "请先选中带格式的区域" };
+      const existing = namedStyles.map((item) => item.name);
+      const check = validateStyleName(rawName, existing);
+      if (!check.ok) return { ok: false, message: check.message };
+      const snapshot = captureSnapshot(range as unknown as Parameters<typeof captureSnapshot>[0]);
+      const next: NamedCellStyle = { id: makeStyleId(), name: check.trimmed, style: snapshot };
+      updateNamedStyles([...namedStyles, next]);
+      callbacksRef.current.onDirty();
+      callbacksRef.current.onInfo(`已保存样式「${check.trimmed}」`);
+      return { ok: true, message: `已保存样式「${check.trimmed}」` };
+    },
+    [activeRange, namedStyles, updateNamedStyles],
+  );
+
+  const applyStyleById = useCallback(
+    (id: string): { ok: boolean; message: string } => {
+      const range = activeRange();
+      const target = namedStyles.find((item) => item.id === id);
+      if (!range) return { ok: false, message: "请先选择要套用的区域" };
+      if (!target) return { ok: false, message: "样式不存在" };
+      applySnapshotToRange(range, target.style);
+      callbacksRef.current.onDirty();
+      callbacksRef.current.onInfo(`已套用样式「${target.name}」`);
+      return { ok: true, message: `已套用样式「${target.name}」` };
+    },
+    [activeRange, namedStyles, applySnapshotToRange],
+  );
+
+  const renameStyleById = useCallback(
+    (id: string, rawName: string): { ok: boolean; message: string } => {
+      const target = namedStyles.find((item) => item.id === id);
+      if (!target) return { ok: false, message: "样式不存在" };
+      const existing = namedStyles.filter((item) => item.id !== id).map((item) => item.name);
+      const check = validateStyleName(rawName, existing);
+      if (!check.ok) return { ok: false, message: check.message };
+      updateNamedStyles(namedStyles.map((item) => (item.id === id ? { ...item, name: check.trimmed } : item)));
+      callbacksRef.current.onDirty();
+      return { ok: true, message: `已改名为「${check.trimmed}」` };
+    },
+    [namedStyles, updateNamedStyles],
+  );
+
+  const deleteStyleById = useCallback(
+    (id: string): { ok: boolean; message: string } => {
+      const target = namedStyles.find((item) => item.id === id);
+      if (!target) return { ok: false, message: "样式不存在" };
+      if (target.builtin) return { ok: false, message: "内置样式不可删除" };
+      updateNamedStyles(namedStyles.filter((item) => item.id !== id));
+      callbacksRef.current.onDirty();
+      return { ok: true, message: `已删除样式「${target.name}」` };
+    },
+    [namedStyles, updateNamedStyles],
+  );
+
+  /** 走 FWorkbook 门面的名称命令（SetDefinedNameCommand），由引擎标记依赖脏并重算。 */
+  type DnFacade = {
+    insertDefinedName: (name: string, ref: string) => void;
+    deleteDefinedName: (name: string) => boolean;
+  };
+  const dnFacade = (): DnFacade | null =>
+    (apiRef.current?.getActiveWorkbook() as unknown as DnFacade | null) ?? null;
+
+  const pushDefinedNameToEngine = useCallback((entry: DefinedNameEntry) => {
+    dnFacade()?.insertDefinedName(entry.name, entry.formulaOrRefString);
+  }, []);
+
+  const removeDefinedNameFromEngine = useCallback((name: string) => {
+    dnFacade()?.deleteDefinedName(name);
+  }, []);
+
+  const recalcFormulas = useCallback(() => {
+    try {
+      apiRef.current?.getFormula().executeCalculation();
+    } catch {
+      /* 公式引擎拒绝时交给下一轮输入触发 */
+    }
+  }, []);
+
+  const saveDefinedName = useCallback(
+    (rawName: string, rawRef: string): { ok: boolean; message: string } => {
+      const existing = definedNames.map((item) => item.name);
+      const nameCheck = validateDefinedNameName(rawName, existing);
+      if (!nameCheck.ok) return { ok: false, message: nameCheck.message };
+      const refCheck = validateDefinedNameRef(rawRef);
+      if (!refCheck.ok) return { ok: false, message: refCheck.message };
+      const entry: DefinedNameEntry = {
+        id: makeDefinedNameId(),
+        name: nameCheck.trimmed,
+        formulaOrRefString: refCheck.ref,
+      };
+      pushDefinedNameToEngine(entry);
+      setDefinedNames((prev) => [...prev, entry]);
+      recalcFormulas();
+      callbacksRef.current.onDirty();
+      callbacksRef.current.onInfo(`已定义名称「${nameCheck.trimmed}」`);
+      return { ok: true, message: `已定义名称「${nameCheck.trimmed}」` };
+    },
+    [definedNames, pushDefinedNameToEngine, recalcFormulas],
+  );
+
+  const renameDefinedNameById = useCallback(
+    (id: string, rawName: string): { ok: boolean; message: string } => {
+      const target = definedNames.find((item) => item.id === id);
+      if (!target) return { ok: false, message: "名称不存在" };
+      const existing = definedNames.filter((item) => item.id !== id).map((item) => item.name);
+      const nameCheck = validateDefinedNameName(rawName, existing);
+      if (!nameCheck.ok) return { ok: false, message: nameCheck.message };
+      removeDefinedNameFromEngine(target.name);
+      const next: DefinedNameEntry = { ...target, name: nameCheck.trimmed };
+      pushDefinedNameToEngine(next);
+      setDefinedNames((prev) => prev.map((item) => (item.id === id ? next : item)));
+      recalcFormulas();
+      callbacksRef.current.onDirty();
+      return { ok: true, message: `已改名为「${nameCheck.trimmed}」` };
+    },
+    [definedNames, pushDefinedNameToEngine, recalcFormulas],
+  );
+
+  const deleteDefinedNameById = useCallback(
+    (id: string): { ok: boolean; message: string } => {
+      const target = definedNames.find((item) => item.id === id);
+      if (!target) return { ok: false, message: "名称不存在" };
+      removeDefinedNameFromEngine(target.name);
+      setDefinedNames((prev) => prev.filter((item) => item.id !== id));
+      recalcFormulas();
+      callbacksRef.current.onDirty();
+      return { ok: true, message: `已删除名称「${target.name}」` };
+    },
+    [definedNames, removeDefinedNameFromEngine, recalcFormulas],
+  );
+
+  const setCellValue = useCallback(
+    (row: number, column: number, text: string) => {
+      const sheet = apiRef.current?.getActiveWorkbook()?.getActiveSheet();
+      if (!sheet) return;
+      const range = sheet.getRange(row, column);
+      const trimmed = text.trim();
+      if (trimmed === "") range.setValue({ v: null, f: null, p: null });
+      else if (trimmed.startsWith("=")) range.setValue(trimmed);
+      else if (/^-?\d+(\.\d+)?$/.test(trimmed)) range.setValue(Number(trimmed));
+      else range.setValue(text);
+      recalcFormulas();
+      callbacksRef.current.onDirty();
+      window.setTimeout(() => syncActiveCell(), 200);
+    },
+    [recalcFormulas, syncActiveCell],
+  );
+
+  const setBrushBoth = useCallback((mode: BrushMode) => {
+    brushModeRef.current = mode;
+    setBrushMode(mode);
+  }, []);
+
+  const cancelBrush = useCallback(() => {
+    brushSnapshotRef.current = null;
+    brushSourceRef.current = "";
+    setBrushBoth("off");
+  }, [setBrushBoth]);
+
+  const armBrush = useCallback(
+    (mode: "single" | "locked"): { ok: boolean; message: string } => {
+      const range = activeRange();
+      if (!range) return { ok: false, message: "请先选中格式源区域" };
+      brushSnapshotRef.current = captureSnapshot(range as unknown as Parameters<typeof captureSnapshot>[0]);
+      brushSourceRef.current = range.getA1Notation();
+      setBrushBoth(mode);
+      callbacksRef.current.onInfo(
+        mode === "locked" ? "格式刷连续锁定：点击多个区域套用，Esc 退出" : "格式刷单次：点击目标区域套用",
+      );
+      return { ok: true, message: "" };
+    },
+    [activeRange, setBrushBoth],
+  );
+
+  const applyBrushToRange = useCallback(
+    (range: FRange) => {
+      const snapshot = brushSnapshotRef.current;
+      if (!snapshot) return;
+      applySnapshotToRange(range, snapshot);
+      callbacksRef.current.onDirty();
+    },
+    [applySnapshotToRange],
+  );
+
+  const applyBrushAtActive = useCallback(() => {
+    if (brushModeRef.current === "off" || !brushSnapshotRef.current) return;
+    const sheet = apiRef.current?.getActiveWorkbook()?.getActiveSheet();
+    const active = sheet?.getSelection()?.getActiveRange();
+    const a1 = active?.getA1Notation() ?? "";
+    if (!active || !a1 || a1 === brushSourceRef.current) return;
+    applyBrushToRange(active);
+    if (brushModeRef.current === "single") cancelBrush();
+  }, [applyBrushToRange, cancelBrush]);
 
   const applyCellTool = useCallback(
     (action: CellToolAction) => {
@@ -2367,7 +2715,9 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
         const snapshot = book.save();
         const buffer = await snapshotToXlsx(snapshot);
         const records = collectValidationRecords(book);
-        return records.length > 0 ? writeValidationRecords(buffer, records) : buffer;
+        let out = records.length > 0 ? await writeValidationRecords(buffer, records) : buffer;
+        out = definedNames.length > 0 ? await writeDefinedNames(out, definedNames) : out;
+        return out;
       },
       workbookMeta: () => {
         const book = apiRef.current?.getActiveWorkbook();
@@ -2377,7 +2727,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
               rules: sheet.getConditionalFormattingRules(),
             }))
           : [];
-        return { version: 1, charts, cf, print: printSettings, comments, images };
+        return { version: 1, charts, cf, print: printSettings, comments, images, styles: namedStyles };
       },
       isEditing: () => editingRef.current,
       openFind,
@@ -2399,6 +2749,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       selectCell: (row, column) => {
         apiRef.current?.getActiveWorkbook()?.getActiveSheet()?.getRange(row, column).activate();
         syncActiveCell();
+        applyBrushAtActive();
       },
       selectRange: (startRow, startColumn, endRow, endColumn) => {
         const sheet = apiRef.current?.getActiveWorkbook()?.getActiveSheet();
@@ -2412,6 +2763,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
           ),
         );
         syncActiveCell();
+        applyBrushAtActive();
       },
       selectionA1: () => activeRange()?.getA1Notation() ?? null,
       conditionalRuleCount: () => {
@@ -2461,6 +2813,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       renameSheet,
       setSheetColor,
       duplicateSheet,
+      addSheet,
       deleteSheet,
       csvText,
       hiddenRows,
@@ -2489,6 +2842,112 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
             }
           : null,
       }),
+      listStyles: () => namedStyles.map((item) => ({ ...item, style: { ...item.style } })),
+      applyFormat,
+      saveStyle: saveStyleFromSelection,
+      applyStyle: applyStyleById,
+      renameStyle: renameStyleById,
+      deleteStyle: deleteStyleById,
+      listDefinedNames: () => definedNames.map((item) => ({ ...item })),
+      saveDefinedName,
+      renameDefinedName: renameDefinedNameById,
+      deleteDefinedName: deleteDefinedNameById,
+      setCell: setCellValue,
+      namesPanelOpen: () => nameManagerOpen,
+      openNames: () => setNameManagerOpen(true),
+      debugDn: () => {
+        const book = apiRef.current?.getActiveWorkbook() as unknown as {
+          getId?: () => string;
+          getDefinedNames?: () => Array<{ getName?: () => string; getFormulaOrRefString?: () => string; name?: string; formulaOrRefString?: string }>;
+        };
+        const unitId = book?.getId?.() ?? "";
+        const arr = book?.getDefinedNames?.() ?? [];
+        const injector = univerRef.current?.__getInjector?.();
+        let svc: any = null;
+        let svcErr: string | null = null;
+        try {
+          svc = injector?.get?.(IDefinedNamesService);
+        } catch (e) {
+          svcErr = e instanceof Error ? e.message : String(e);
+        }
+        let svcDump: unknown = null;
+        if (svc) {
+          const map = svc.getDefinedNameMap?.(unitId);
+          svcDump = {
+            empty: svc.getAllDefinedNamesIsEmpty?.(),
+            unitMap: map ? Object.values(map).map((d: any) => ({ name: d?.name, ref: d?.formulaOrRefString, scope: d?.localSheetId })) : [],
+            allUnits: svc.getAllDefinedNames?.() ? Object.keys(svc.getAllDefinedNames()!) : [],
+          };
+        }
+        const facadeInternal = (book as any)?._definedNamesService;
+        let facadeSvcDump: unknown = null;
+        if (facadeInternal) {
+          const map = facadeInternal.getDefinedNameMap?.(unitId);
+          facadeSvcDump = {
+            sameAsRoot: facadeInternal === svc,
+            empty: facadeInternal.getAllDefinedNamesIsEmpty?.(),
+            unitMap: map ? Object.values(map).map((d: any) => ({ name: d?.name, ref: d?.formulaOrRefString, scope: d?.localSheetId })) : [],
+          };
+        }
+        let configDump: unknown = null;
+        let lookupDump: unknown = null;
+        let lexerDump: unknown = null;
+        try {
+          const cfg = injector?.get?.(IFormulaCurrentConfigService) as any;
+          if (cfg) {
+            configDump = { execUnit: cfg.getExecuteUnitId?.(), execSub: cfg.getExecuteSubUnitId?.() };
+            if (svc) {
+              lookupDump = {
+                noSheet: svc.getValueByName?.(unitId, "Xing")?.name ?? null,
+                withSheet: svc.getValueByName?.(unitId, "Xing", cfg.getExecuteSubUnitId?.())?.name ?? null,
+                wrongUnit: svc.getValueByName?.("nope", "Xing")?.name ?? null,
+              };
+            }
+          }
+        } catch (e) {
+          configDump = { error: e instanceof Error ? e.message : String(e) };
+        }
+        try {
+          const lexer = injector?.get?.(Lexer) as any;
+          if (lexer?._definedNamesService) {
+            const ls = lexer._definedNamesService;
+            const lmap = ls.getDefinedNameMap?.(unitId);
+            lexerDump = {
+              sameAsRoot: ls === svc,
+              empty: ls.getAllDefinedNamesIsEmpty?.(),
+              unitMap: lmap ? Object.values(lmap).map((d: any) => ({ name: d?.name, ref: d?.formulaOrRefString, scope: d?.localSheetId })) : [],
+            };
+          } else {
+            lexerDump = "lexer service missing";
+          }
+        } catch (e) {
+          lexerDump = { error: e instanceof Error ? e.message : String(e) };
+        }
+        return {
+          unitId,
+          facade: arr.map((d) => ({ name: d.getName?.() ?? d.name ?? "", ref: d.getFormulaOrRefString?.() ?? d.formulaOrRefString })),
+          svc: svcDump,
+          svcErr,
+          facadeSvc: facadeSvcDump,
+          lexer: lexerDump,
+          config: configDump,
+          lookup: lookupDump,
+        };
+      },
+      debugLexer: (formula: string) => {
+        const injector = univerRef.current?.__getInjector?.();
+        try {
+          const tree = injector?.get?.(LexerTreeBuilder) as any;
+          const nodes = tree?.sequenceNodesBuilder?.(formula) ?? [];
+          return nodes.map((n: any) => (typeof n === "string" ? { s: n } : { type: n.nodeType, token: n.token }));
+        } catch (e) {
+          return { error: e instanceof Error ? e.message : String(e) };
+        }
+      },
+      brushState: () => ({ mode: brushModeRef.current, source: brushSourceRef.current }),
+      armBrush,
+      cancelBrush,
+      stylesPanelOpen: () => styleLibraryOpen,
     }),
     [
       activeRange,
@@ -2523,6 +2982,22 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       filterByConditions,
       syncActiveCell,
       tabs,
+      namedStyles,
+      applyFormat,
+      saveStyleFromSelection,
+      applyStyleById,
+      renameStyleById,
+      deleteStyleById,
+      definedNames,
+      saveDefinedName,
+      renameDefinedNameById,
+      deleteDefinedNameById,
+      setCellValue,
+      nameManagerOpen,
+      armBrush,
+      cancelBrush,
+      applyBrushAtActive,
+      styleLibraryOpen,
     ],
   );
 
@@ -2577,11 +3052,13 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       ],
     });
     apiRef.current = univerAPI;
+    univerRef.current = univer as unknown as NonNullable<typeof univerRef.current>;
     univerAPI.toggleDarkMode(dark);
 
     const boot = async () => {
       let snapshot: IWorkbookData | undefined;
       let validationRecords: SheetValidationRecords[] = [];
+      let definedNameRecords: DefinedNameEntry[] = [];
       if (bytes) {
         snapshot = await xlsxToSnapshot(bytes, name);
         try {
@@ -2589,10 +3066,29 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
         } catch {
           validationRecords = [];
         }
+        try {
+          definedNameRecords = await readDefinedNames(bytes);
+        } catch {
+          definedNameRecords = [];
+        }
       }
       if (disposed) return;
       const book = univerAPI.createWorkbook(snapshot ?? {});
       bookRef.current = book;
+      if (definedNameRecords.length > 0) {
+        try {
+          const wb = book as unknown as {
+            insertDefinedName: (name: string, ref: string) => void;
+            getDefinedName: (name: string) => unknown;
+          };
+          for (const entry of definedNameRecords) {
+            if (!wb.getDefinedName?.(entry.name)) wb.insertDefinedName(entry.name, entry.formulaOrRefString);
+          }
+          setDefinedNames(definedNameRecords);
+        } catch (err) {
+          callbacksRef.current.onError(err instanceof Error ? err.message : String(err));
+        }
+      }
       if (validationRecords.length > 0) {
         try {
           applyValidationRecords(univerAPI, book, validationRecords);
@@ -2658,6 +3154,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       selectionListener = book.onSelectionChange(() => {
         syncActiveCell();
         refreshTabs();
+        applyBrushAtActive();
       });
       // 导入的公式只带字符串，需要主动算一遍
       try {
@@ -2714,6 +3211,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       selectionListener?.dispose();
       bookListener?.dispose();
       apiRef.current = null;
+      univerRef.current = null;
       bookRef.current = null;
       // 让 React 先完成卸载，再释放 Univer 的渲染循环，避免卸载阶段抢渲染
       const own = container;
@@ -2788,39 +3286,184 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
     };
   }, [validationOpen]);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && brushModeRef.current !== "off") {
+        event.stopPropagation();
+        cancelBrush();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [cancelBrush]);
+
   const activeSheetComments = comments.filter((item) => item.sheetName === activeSheetName);
   const activeComment = activeSheetComments.find(
     (item) => item.row === activeRow && item.column === activeColumn,
   );
 
   return (
-    <div className="sheet-host">
-      <FormatToolbar
-        state={formatState}
-        onFormat={applyFormat}
-        onConditional={applyConditional}
-        onOpenChart={openChart}
-      />
-      <DataToolbar
-        context={dataContext}
-        filter={filterInfo}
-        freeze={freezeInfo}
-        sheets={tabs}
-        activeSheetId={activeTab}
-        onSort={(keys) => sortByKeys(keys)}
-        onFilter={filterByConditions}
-        onClearFilter={clearFilter}
-        onFreeze={setFreeze}
-        onImportCsv={onCsvImport}
-        onExportCsv={onCsvExport}
-        onActivateSheet={activateTab}
-        onRenameSheet={renameSheet}
-        onSetSheetColor={setSheetColor}
-        onDuplicateSheet={duplicateSheet}
-        onDeleteSheet={deleteSheet}
-        onAddSheet={addSheet}
-        onPivot={openPivot}
-      />
+    <div className={`sheet-host${brushMode !== "off" ? " brushing" : ""}`}>
+      <div className={`sheet-ribbon${ribbonTab === "开始" ? " is-format" : ""}${ribbonTab === "数据" ? " is-data" : ""}`}>
+        {ribbonTab === "开始" ? (
+          <>
+            <FormatToolbar
+              state={formatState}
+              onFormat={applyFormat}
+              onConditional={applyConditional}
+              onOpenChart={openChart}
+              brushMode={brushMode}
+              onBrushArm={armBrush}
+              onBrushCancel={cancelBrush}
+              stylesOpen={styleLibraryOpen}
+              onOpenStyles={() => {
+                setStyleLibraryOpen((open) => !open);
+                setCellToolsOpen(false);
+                setValidationOpen(false);
+              }}
+            />
+            <RibbonGroup label="单元格">
+              <RibbonButton icon={<IconGrid />} label="单元格工具" onClick={() => setCellToolsOpen(true)} active={cellToolsOpen} />
+              <RibbonButton icon={<IconGrid />} label="数据验证" onClick={() => { setValidationOpen(true); setCellToolsOpen(false); }} active={validationOpen} />
+              <RibbonButton icon={<span className="rb-glyph">Ab</span>} label="名称" onClick={() => { setNameManagerOpen((o) => !o); setCellToolsOpen(false); setValidationOpen(false); setStyleLibraryOpen(false); }} active={nameManagerOpen} />
+            </RibbonGroup>
+            <RibbonGroup label="编辑">
+              <RibbonButton icon={<IconSearch />} label="查找" onClick={() => openFind(false)} active={findOpen} />
+              <RibbonButton icon={<IconSearch />} label="替换" onClick={() => openFind(true)} />
+              <RibbonButton icon={<IconPlus />} label="批注" onClick={() => setCommentOpen(true)} active={commentOpen} />
+            </RibbonGroup>
+            <RibbonGroup label="工作表">
+              <RibbonButton icon={<IconPlus />} label="新建" onClick={addSheet} />
+              <RibbonButton icon={<IconFolder />} label="复制" onClick={duplicateSheet} />
+              <RibbonButton icon={<IconGrid />} label="删除" onClick={deleteSheet} />
+            </RibbonGroup>
+            <RibbonGroup label="输出">
+              <RibbonButton icon={<IconPrint />} label="打印预览" onClick={openPrint} active={printOpen} />
+              <RibbonButton icon={<IconSave />} label="保存 xlsx" onClick={onSave} />
+            </RibbonGroup>
+          </>
+        ) : null}
+        {ribbonTab === "数据" ? (
+          <DataToolbar
+            context={dataContext}
+            filter={filterInfo}
+            freeze={freezeInfo}
+            sheets={tabs}
+            activeSheetId={activeTab}
+            onSort={(keys) => sortByKeys(keys)}
+            onFilter={filterByConditions}
+            onClearFilter={clearFilter}
+            onFreeze={setFreeze}
+            onImportCsv={onCsvImport}
+            onExportCsv={onCsvExport}
+            onActivateSheet={activateTab}
+            onRenameSheet={renameSheet}
+            onSetSheetColor={setSheetColor}
+            onDuplicateSheet={duplicateSheet}
+            onDeleteSheet={deleteSheet}
+            onAddSheet={addSheet}
+            onPivot={openPivot}
+          />
+        ) : null}
+        {ribbonTab === "插入" ? (
+          <>
+            <RibbonGroup label="对象">
+              <RibbonButton icon={<IconGrid />} label="图表" onClick={openChart} />
+              <RibbonButton icon={<IconPlus />} label="工作表" onClick={addSheet} />
+              <RibbonButton icon={<IconPlus />} label="批注" onClick={() => setCommentOpen(true)} active={commentOpen} />
+            </RibbonGroup>
+            <RibbonGroup label="数据">
+              <RibbonButton icon={<IconFolder />} label="导入数据" onClick={onCsvImport} />
+              <RibbonButton icon={<IconGrid />} label="透视表" onClick={openPivot} />
+            </RibbonGroup>
+            <RibbonGroup label="导航">
+              <RibbonButton icon={<IconSearch />} label="查找" onClick={() => openFind(false)} />
+              <RibbonButton icon={<IconSearch />} label="替换" onClick={() => openFind(true)} />
+            </RibbonGroup>
+          </>
+        ) : null}
+        {ribbonTab === "公式" ? (
+          <>
+            <RibbonGroup label="函数">
+              <RibbonButton
+                icon={<span className="rb-glyph">fx</span>}
+                label="函数库"
+                onClick={() => {
+                  setLibraryOpen(true);
+                  setLibraryQuery("");
+                  setLibraryCommon(false);
+                  setLibraryIndex(0);
+                  setValidationOpen(false);
+                }}
+                active={libraryOpen}
+              />
+              <RibbonButton icon={<IconSearch />} label="插入函数" onClick={() => { setLibraryOpen(true); openFind(false); }} />
+            </RibbonGroup>
+            <RibbonGroup label="计算">
+              <RibbonButton icon={<IconGrid />} label="透视汇总" onClick={openPivot} />
+              <RibbonButton icon={<IconSearch />} label="查找引用" onClick={() => openFind(false)} />
+            </RibbonGroup>
+            <RibbonGroup label="检查">
+              <RibbonButton icon={<span className="rb-glyph">✓</span>} label="数据验证" onClick={() => setValidationOpen(true)} active={validationOpen} />
+            </RibbonGroup>
+          </>
+        ) : null}
+        {ribbonTab === "审阅" ? (
+          <>
+            <RibbonGroup label="批注">
+              <RibbonButton icon={<IconPlus />} label="单元格批注" onClick={() => setCommentOpen(true)} active={commentOpen} />
+              <div className="rb-stats">
+                <span>本表批注 <b>{activeSheetComments.length}</b></span>
+                <span>当前单元格 {activeComment ? "有" : "无"}</span>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="验证">
+              <RibbonButton icon={<span className="rb-glyph">✓</span>} label="数据验证" onClick={() => setValidationOpen(true)} active={validationOpen} />
+            </RibbonGroup>
+            <RibbonGroup label="定位">
+              <div className="rb-stats wide">
+                <span>区域 <b>{dataContext.rangeA1}</b></span>
+                <span>当前 <b>{dataContext.currentLabel}</b></span>
+              </div>
+            </RibbonGroup>
+          </>
+        ) : null}
+        {ribbonTab === "视图" ? (
+          <>
+            <RibbonGroup label="冻结窗格">
+              <RibbonChoice label="冻结首行" onClick={() => setFreeze("first-row")} active={Boolean(freezeInfo?.rows === 1 && freezeInfo.columns === 0)} />
+              <RibbonChoice label="冻结首列" onClick={() => setFreeze("first-col")} active={Boolean(freezeInfo?.columns === 1 && freezeInfo.rows === 0)} />
+              <RibbonChoice label="冻结到此格" onClick={() => setFreeze("at-cell")} />
+              <RibbonChoice label="取消冻结" onClick={() => setFreeze("none")} active={!freezeInfo || (!freezeInfo.rows && !freezeInfo.columns)} />
+            </RibbonGroup>
+            <RibbonGroup label="工作簿">
+              <div className="rb-stats wide">
+                <span>工作表 <b>{tabs.length}</b></span>
+                <span>当前 <b>{activeSheetName}</b></span>
+                <span>行 <b>{dataContext.rowCount}</b></span>
+              </div>
+            </RibbonGroup>
+            <RibbonGroup label="窗口">
+              <RibbonButton icon={<IconGrid />} label="单元格工具" onClick={() => setCellToolsOpen(true)} active={cellToolsOpen} />
+              <RibbonButton icon={<IconSearch />} label="查找" onClick={() => openFind(false)} active={findOpen} />
+            </RibbonGroup>
+          </>
+        ) : null}
+        {ribbonTab === "导出" ? (
+          <>
+            <RibbonGroup label="数据">
+              <RibbonButton icon={<IconFolder />} label="导入 CSV" onClick={onCsvImport} />
+              <RibbonButton icon={<IconSave />} label="导出 CSV" onClick={onCsvExport} />
+            </RibbonGroup>
+            <RibbonGroup label="工作簿">
+              <RibbonButton icon={<IconSave />} label="保存 xlsx" onClick={onSave} />
+            </RibbonGroup>
+            <RibbonGroup label="打印">
+              <RibbonButton icon={<IconPrint />} label="打印与预览" onClick={openPrint} />
+            </RibbonGroup>
+          </>
+        ) : null}
+      </div>
       <div className={`formula-bar${formulaEditing ? " editing" : ""}`}>
         <span className="name-box" title="当前单元格">
           {activeAddr}
@@ -3041,6 +3684,27 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
             onApply={applyValidation}
             onClear={clearValidation}
             onClose={() => setValidationOpen(false)}
+          />
+        ) : null}
+        {styleLibraryOpen ? (
+          <StyleLibraryPanel
+            styles={namedStyles}
+            rangeA1={activeRange()?.getA1Notation() ?? activeAddr}
+            hasSelection={Boolean(activeRange())}
+            onSave={saveStyleFromSelection}
+            onApply={applyStyleById}
+            onRename={renameStyleById}
+            onDelete={deleteStyleById}
+            onClose={() => setStyleLibraryOpen(false)}
+          />
+        ) : null}
+        {nameManagerOpen ? (
+          <NameManagerPanel
+            names={definedNames}
+            onSave={saveDefinedName}
+            onRename={renameDefinedNameById}
+            onDelete={deleteDefinedNameById}
+            onClose={() => setNameManagerOpen(false)}
           />
         ) : null}
         <PivotPanel

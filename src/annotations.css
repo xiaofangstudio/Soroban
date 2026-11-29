@@ -72,6 +72,54 @@
   color: var(--accent);
 }
 
+:root[data-theme="dark"] .ribbon-tabs {
+  background: #121a17;
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .ribbon-tabs button {
+  color: var(--text-2);
+}
+
+:root[data-theme="dark"] .ribbon-tabs button:hover {
+  background: rgba(65, 214, 164, 0.1);
+  color: var(--accent);
+}
+
+:root[data-theme="dark"] .ribbon-tabs button.active {
+  background: #18211d;
+  border-color: var(--border);
+  color: var(--accent);
+}
+
+:root[data-theme="dark"] .sheet-ribbon {
+  background: #18211d;
+  border-color: var(--border);
+}
+
+:root[data-theme="dark"] .rb-group {
+  border-color: rgba(60, 82, 72, 0.72);
+}
+
+:root[data-theme="dark"] .rb-large,
+:root[data-theme="dark"] .rb-choice {
+  background: #1d2823;
+  border-color: var(--border);
+  color: var(--text-2);
+}
+
+:root[data-theme="dark"] .rb-large:hover:not(:disabled) {
+  background: #223029;
+  color: var(--text);
+}
+
+:root[data-theme="dark"] .rb-large.active,
+:root[data-theme="dark"] .rb-choice.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
 :root[data-theme="dark"] .tb-btn,
 :root[data-theme="dark"] .fmt-btn,
 :root[data-theme="dark"] .data-btn,

@@ -12,6 +12,8 @@ import {
   saveImages,
 } from "./annotations";
 import type { CellComment, SheetImage } from "./annotations";
+import { normalizeNamedStyles, saveNamedStyles, styleStorageKey } from "./namedStyles";
+import type { NamedCellStyle } from "./namedStyles";
 
 export type WorkbookMeta = {
   version: 1;
@@ -20,6 +22,7 @@ export type WorkbookMeta = {
   print: PrintSettings;
   comments: CellComment[];
   images: SheetImage[];
+  styles: NamedCellStyle[];
 };
 
 const PROPERTY_NAME = "SorobanData";
@@ -77,6 +80,7 @@ function normalizeMeta(input: unknown): WorkbookMeta | null {
     print,
     comments: normalizeComments(raw.comments),
     images: normalizeImages(raw.images),
+    styles: normalizeNamedStyles(raw.styles),
   };
 }
 
@@ -193,4 +197,5 @@ export function hydrateWorkbookMeta(path: string | null, name: string, meta: Wor
   savePrintSettings(printStorageKey(path, name), meta.print);
   saveComments(commentStorageKey(path, name), meta.comments);
   saveImages(imageStorageKey(path, name), meta.images);
+  saveNamedStyles(styleStorageKey(path, name), meta.styles);
 }

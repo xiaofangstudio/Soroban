@@ -32,6 +32,10 @@ async function openDoc(file) {
   await page.evaluate(async (target) => await window.__soroban.openPath(target), file);
   await page.waitForSelector(".sheet-tab", { timeout: 30000 });
   await page.waitForFunction(() => window.__soroban.getState().sheets >= 2, { timeout: 30000 });
+  await page.evaluate(() => {
+    const tab = [...document.querySelectorAll(".ribbon-tabs button")].find((x) => x.textContent.trim() === "开始");
+    tab?.click();
+  });
   await sleep(700);
 }
 

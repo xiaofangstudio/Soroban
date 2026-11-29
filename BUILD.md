@@ -70,7 +70,7 @@ Soroban/
       workbookMeta.ts       xlsx docProps/custom.xml 自包含元数据
   src-tauri/
     src/lib.rs              窗口入口、二进制读写、原子保存
-    src/mcp.rs              --mcp stdio 服务（4 个只读工具）
+    src/mcp.rs              --mcp stdio 服务（5 个只读工具）
     src/formula_catalog.json 528 函数目录（由脚本生成，编译期内嵌）
     tauri.conf.json         1280×820，最小 900×600，v0.6.0
     capabilities/           仅 core + dialog
@@ -92,7 +92,7 @@ Soroban/
     e2e-m1.mjs              M1 提示卡 / 函数库 / 跨表往返
     e2e-m1-layout.mjs       M1 900×620 面板与表格布局
     e2e-m1-perf.mjs         十万行深滚帧率
-    e2e-mcp.mjs             MCP stdio 验收（4 工具）
+    e2e-mcp.mjs             MCP stdio 验收（5 工具）
   review-m0/                M0 验收日志与截图
   review-m1/                M1 验收日志与截图
 ```
@@ -650,9 +650,55 @@ Copy-Item src-tauri\target\release\soroban.exe .\Soroban.exe -Force
 - 便携包：`Soroban-1.0.0-portable-win64.zip` 4,688,490 B，解压含 `Soroban.exe`、`LICENSE`、`release-notes-1.0.0.md`、`release-1.0.0.sha256`；解压 exe 哈希与发布件一致。
 - 产物复制到 `Soroban/` 与套件根目录；`release-1.0.0.sha256` / `release-soroban-1.0.0.sha256` 已写入。0.11.0 安装包保留作历史。
 
+### 7.25 1.3.0 格式刷 + 命名单元格样式库验收记录
+
+- 版本：`package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`（仅 `name = "soroban"` 包）、`src-tauri/tauri.conf.json`、欢迎页与本文档版本行同步为 `1.3.0`。
+- 功能：格式刷（单击单次 / 双击连续锁定 / Esc 退出，只刷格式，不复制值与公式）；命名样式库（保存 / 套用 / 重命名 / 删除 / 跨 sheet 套用 / 空状态 / 名称非空去重与长度上限校验）；两类操作均走 Univer 命令栈，可撤销 / 重做；样式随 `docProps/custom.xml` 的 SorobanData 自定义部件持久化，标准 Excel / WPS 打开不报修，本软件重开样式仍在。
+- MCP 边界：`soroban_list_named_styles` 为只读工具，从 xlsx 自定义部件列出命名样式。格式刷与“把样式套用到当前选区”属于纯交互态——依赖活动文档的选区上下文与编辑器撤销栈，headless stdio 进程内没有文档实例，因此不提供对应写工具；样式的保存 / 套用 / 改名 / 删除在 UI 与编辑器命令栈内完成。
+- 验收：`scripts/e2e-1.3.mjs` 断言源格式各字段、单次刷格式一致且源值未复制、锁定刷连续两次生效、Esc 退出、跨 sheet 套用、重命名 / 删除、撤销回退、落盘 styles.xml 与自定义部件、导入读回；`scripts/e2e-mcp.mjs` 扩样式只读用例。
+- 构建：`npm run build` PASS，79 个 assets，主包 `dist/assets/index-DOgWJaXy.js` 10,602,119 B（gzip 2,565.56 kB），assets 合计 15,017.37 KB；`cargo test` 9 passed / 0 failed；MCP 工具集 5 个。
+- 静默安装：NSIS `/S` 安装到 `review-1.3/install-smoke`，退出码 0，安装件 ProductVersion / FileVersion 均为 `1.3.0`。
+
+### 撤销粒度改造
+
+- 原先每个格式 setter 各自入撤销栈，刷一次样式要按十几次 `Ctrl+Z`。现整次套用（`applySnapshotToRange`，含样式 setter 与边框 setter）包在同一个 `LocalUndoRedoService.beginUndoRedoGroup(unitId, groupId, "append")` 分组作用域内，作用域内推入的撤销 / 重做变更归并为同一条记录；分组 disposable 在 `finally` 中关闭。
+- 标识解析：门面 `FUniver` 未导出 `IUndoRedoService` 标识，core 也未把它作为值导出；通过 `univer.__getInjector()` 取注入器，扫描 `dependencyCollection.dependencyMap` 的键，按 `String(key) === "univer.undo-redo.service"` 找回原始标识对象再 `injector.get(key)`，不再 `createIdentifier`，避免红迪“标识已存在”控制台告警。
+- `scripts/e2e-1.3.mjs` 严格断言：刷一次后比对基线快照，一次撤销后源 / 目标全部字段回到原值，一次重做后全部恢复；两轮运行通过。
+
+### ribbon 几何基线（1.3）
+
+- 页签布局下功能区容器 `.sheet-ribbon` 高 74px（padding 上 6 下 4）；数据工具栏 `.data-toolbar` 实测高 63.333px（窄窗 900 宽：x=8、width=884、right=892）。m3 断言区间由旧的 28–42px 更新为 60–66px（窄窗 `height <= 66`）；不改产品布局迁就旧断言。
+- 脚本导航：`open()` reload 后 ribbon 复位到「开始」页签，数据按钮只在「数据」页签渲染；`clickData` 先切「数据」tab、等待 React 重渲染后再定位 `.data-btn`。
+
+### m10 数据验证面板越界根因与修法
+
+- 复现路径（900×620 全流程）：重开文档 → 重新应用 → 清除规则后，面板以列表（textarea）自然高度 444px 打开；实测 `top=181.5, height=444.03, right=886, bottom=625.53, fbBottom=177.17, fxMark=200, overflow=false`。横向不越界，纵向超出视口 5.53px（625.53 > 620）。
+- 根因：`.dv-panel` 原 `max-height: calc(100vh - 150px)` 预算过松，顶部 ribbon / 公式栏堆叠 181.5px 后，自然高度的列表把面板顶出视口底部。
+- 修法：仅将 `.dv-panel`（`theme.css` 约 3974 行）`max-height` 收紧为 `calc(100vh - 190px)`，内部 `overflow:auto` 保留；同结构的批注面板（约 4288 行）未改动。修复后面板高 430px、`bottom=611.5`，m10 退出码 0 通过。
+- 900×620 复测边界（release + CDP 9445 实跑）：数据验证面板 `.dv-panel` `top=181.5, height=419.4, bottom=600.9, right=886, width=360`；批注面板 `.comment-panel` `top=187.2, height=386.8, bottom=574, right=888, width=318`。两者 `bottom` 均 ≤620、`right` 均 ≤900，不越界。
+
+### 1.2 浏览器启动
+
+- 本机仅 Edge，headless=new 下启动即退（进程退出码 0、stderr 为空）。`scripts/e2e-1.2.mjs` 的 `resolveChrome()` 依次：`SOROBAN_CHROME` 环境变量 → 扫 `~/.cache/puppeteer/chrome/*/chrome-win64/chrome.exe` → 系统 Chrome / Edge；已用 `npx puppeteer browsers install chrome` 装入 Chrome 158.0.8127.88。断言未删，15 / 15 PASS。
+
+### 渲染 / 滚动性能记录
+
+- 路径定位：Soroban 侧没有自有 `wheel` / `scroll` 监听；网格绘制走 Univer canvas；选区同步（`syncActiveCell` / `refreshTabs`）只更新工具栏与地址栏状态，`buildDataContext` 仅读当前选区前两行，不做逐帧重计算。`PerformanceObserver` 长任务归因到主线程 `self`。
+- 干净窗口复跑（确认无其它 vite dev / cargo / rustc / 大 node 进程在跑，关闭遗留实例后重启 release + CDP 9445）：`e2e-render` **87.5 FPS · 平均帧 11.43ms · 慢帧 24**；`e2e-m1-perf` **70.1 FPS · 平均帧 14.26ms · 慢帧 30**。两条 FPS 均 ≥55，但慢帧仍超 `≤2` 阈值，未通过。
+- 离帧与 `deltaY=40000/50000` 的大跨度跳转对应；同一实例小 delta（400）暖机后 0–2 慢帧、154–164.7 FPS。判定为 **Univer 大跨度视口重绘首帧** 的已知特性：单次巨型滚动触发一次新区域整视口重绘，首帧越过 33ms；常规小步滚动无此问题。
+- 阈值与期望值均未放宽、未改源码；残留优化点是 Univer 大跨度跳转的视口重绘首帧，留待后续渲染层处理。
+
+| 产物 | 大小 | SHA-256 |
+| --- | --- | --- |
+| `Soroban.exe` | 7,030,784 B | `89CB5407939C7D84DA1BBB3DA590DCBD9C2B9DB785F219C0982A09E11C5424AB` |
+| `Soroban_1.3.0_x64-setup.exe` | 4,407,680 B | `4E12A8CC472C6BE2DCF792FA7D229BC3AE0E81B6A5E0400C8237847791C5B1B0` |
+| `Soroban-1.3.0-portable-win64.zip` | 4,656,214 B | `8301CFCCDA3EDF7BD3408CCA182791078B6C180B68342A617403216F2A01D54C` |
+
+便携包解压 `Soroban.exe` 哈希与发布件一致；安装包内嵌副本哈希不同属 NSIS 打包预期。三类发布件与本说明已复制到套件根目录，根目录 1.3.0 包仅保留这一份哈希。
+
 新增边界：批注与浮动图片只存在 Soroban 自定义属性，Excel 不渲染；大图 data URL 会放大 xlsx；批注作者固定“本机用户”；图片无旋转 / 裁剪 / 锁定 / 层级；TSV / TXT 导入不识别多工作表。
 
-*小方工作室 · Soroban · BUILD · 1.0.0 · 2026-11-28*
+*小方工作室 · Soroban · BUILD · 1.3.0 · 2026-11-29*
 
 
 

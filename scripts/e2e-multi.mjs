@@ -26,7 +26,11 @@ async function open(file) {
   await page.evaluate((target) => window.__soroban.openPath(target), file);
   await page.waitForSelector(".univer-container", { timeout: 30000 });
   await page.waitForFunction(() => !document.querySelector(".sheet-loading"), { timeout: 60000 });
-  await sleep(900);
+  await page.evaluate(() => {
+    const tab = [...document.querySelectorAll(".ribbon-tabs button")].find((x) => x.textContent.trim() === "数据");
+    tab?.click();
+  });
+  await sleep(300);
 }
 
 async function clickButton(label) {

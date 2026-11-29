@@ -212,10 +212,14 @@ await openPanel();
 const small = await page.evaluate(() => {
   const el = document.querySelector(".dv-panel");
   const r = el?.getBoundingClientRect();
+  const fb = document.querySelector(".formula-bar")?.getBoundingClientRect();
   return {
     width: r?.width,
+    top: r?.top,
+    height: r?.height,
     right: r?.right,
     bottom: r?.bottom,
+    fbBottom: fb?.bottom,
     overflow: document.documentElement.scrollWidth > innerWidth,
     fxMark: document.querySelector(".dv-mark")?.getBoundingClientRect().right,
   };

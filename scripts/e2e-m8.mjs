@@ -39,6 +39,10 @@ async function open(file, { width = 1280, height = 800 } = {}) {
     if (tab instanceof HTMLElement) tab.click();
   });
   await page.waitForFunction(() => !document.querySelector(".sheet-loading"), { timeout: 30000 });
+  await page.evaluate(() => {
+    const tab = [...document.querySelectorAll(".ribbon-tabs button")].find((x) => x.textContent.trim() === "数据");
+    tab?.click();
+  });
   await sleep(900);
 }
 

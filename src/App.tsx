@@ -41,6 +41,8 @@ type CsvPending = {
 
 const XLSX_FILTER = [{ name: "Excel 工作簿", extensions: ["xlsx"] }];
 const CSV_FILTER = [{ name: "CSV / TSV / TXT 数据", extensions: ["csv", "tsv", "txt"] }];
+const RIBBON_TABS = ["开始", "数据", "插入", "公式", "审阅", "视图", "导出"] as const;
+type RibbonTab = (typeof RIBBON_TABS)[number];
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("splash");
@@ -53,6 +55,7 @@ export default function App() {
   const [sheets, setSheets] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
+  const [ribbonTab, setRibbonTab] = useState<RibbonTab>("开始");
   const [toast, setToast] = useState<Toast | null>(null);
   const [dark, setDark] = useState(() => {
     try {
@@ -552,6 +555,7 @@ export default function App() {
       renameSheet: (name: string) => editorRef.current?.renameSheet(name) ?? false,
       setSheetColor: (sheetId: string, color: string) => editorRef.current?.setSheetColor(sheetId, color) ?? false,
       duplicateSheet: () => editorRef.current?.duplicateSheet() ?? null,
+      addSheet: () => editorRef.current?.addSheet(),
       deleteSheet: () => editorRef.current?.deleteSheet() ?? false,
       csvText: () => editorRef.current?.csvText() ?? "",
       hiddenRows: () => editorRef.current?.hiddenRows() ?? 0,
@@ -569,6 +573,25 @@ export default function App() {
       addImage: (dataUrl: string, name: string) => editorRef.current?.addImage(dataUrl, name) ?? false,
       commentCount: () => editorRef.current?.commentCount() ?? 0,
       imageCount: () => editorRef.current?.imageCount() ?? 0,
+      listStyles: () => editorRef.current?.listStyles() ?? [],
+      setFormat: (command: { type: string; value?: unknown }) => editorRef.current?.applyFormat(command as never),
+      saveStyle: (name: string) => editorRef.current?.saveStyle(name) ?? { ok: false, message: "尚未就绪" },
+      applyStyle: (id: string) => editorRef.current?.applyStyle(id) ?? { ok: false, message: "尚未就绪" },
+      renameStyle: (id: string, name: string) => editorRef.current?.renameStyle(id, name) ?? { ok: false, message: "尚未就绪" },
+      deleteStyle: (id: string) => editorRef.current?.deleteStyle(id) ?? { ok: false, message: "尚未就绪" },
+      listDefinedNames: () => editorRef.current?.listDefinedNames() ?? [],
+      saveDefinedName: (name: string, ref: string) => editorRef.current?.saveDefinedName(name, ref) ?? { ok: false, message: "尚未就绪" },
+      renameDefinedName: (id: string, name: string) => editorRef.current?.renameDefinedName(id, name) ?? { ok: false, message: "尚未就绪" },
+      deleteDefinedName: (id: string) => editorRef.current?.deleteDefinedName(id) ?? { ok: false, message: "尚未就绪" },
+      setCell: (row: number, column: number, text: string) => editorRef.current?.setCell(row, column, text),
+      namesPanelOpen: () => editorRef.current?.namesPanelOpen() ?? false,
+      openNames: () => editorRef.current?.openNames(),
+      debugDn: () => editorRef.current?.debugDn() ?? [],
+      debugLexer: (f: string) => editorRef.current?.debugLexer(f) ?? [],
+      brushState: () => editorRef.current?.brushState() ?? { mode: "off", source: "" },
+      armBrush: (mode: "single" | "locked") => editorRef.current?.armBrush(mode) ?? { ok: false, message: "尚未就绪" },
+      cancelBrush: () => editorRef.current?.cancelBrush(),
+      stylesPanelOpen: () => editorRef.current?.stylesPanelOpen() ?? false,
       toggleTheme: () => setDark((value) => !value),
     };
   });
@@ -618,6 +641,19 @@ export default function App() {
             }}
             onPrint={() => editorRef.current?.openPrint()}
           />
+          <nav className="ribbon-tabs" role="tablist" aria-label="功能区页签">
+            {RIBBON_TABS.map((tab) => (
+              <button
+                key={tab}
+                role="tab"
+                aria-selected={ribbonTab === tab}
+                className={ribbonTab === tab ? "active" : ""}
+                onClick={() => setRibbonTab(tab)}
+              >
+                {tab}
+              </button>
+            ))}
+          </nav>
           <SheetEditor
             ref={editorRef}
             docKey={doc.key}
@@ -625,6 +661,8 @@ export default function App() {
             name={doc.name}
             bytes={doc.bytes}
             dark={dark}
+            ribbonTab={ribbonTab}
+            onSave={saveDoc}
             initialRows={doc.csvRows}
             initialSheetName={doc.csvSheetName}
             onReady={(count) => {

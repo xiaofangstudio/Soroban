@@ -24,11 +24,18 @@ export type FormatCommand =
   | { type: "border"; value: "all" | "none" }
   | { type: "numberFormat"; value: string };
 
+export type BrushMode = "off" | "single" | "locked";
+
 type Props = {
   state: FormatState;
   onFormat: (command: FormatCommand) => void;
   onConditional: (kind: "scale" | "bar" | "icons" | "formula" | "clear", formula?: string) => void;
   onOpenChart: () => void;
+  brushMode: BrushMode;
+  onBrushArm: (mode: "single" | "locked") => void;
+  onBrushCancel: () => void;
+  stylesOpen: boolean;
+  onOpenStyles: () => void;
 };
 
 const FONT_COLORS = [
@@ -106,6 +113,25 @@ function ChartIcon() {
   );
 }
 
+function BrushIcon() {
+  return (
+    <svg viewBox="0 0 18 18" aria-hidden>
+      <path d="M11.5 2.5l4 4L8 14l-4.5 1L5 10.5L11.5 2.5Z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M10 4l4 4" stroke="currentColor" strokeWidth="1.1" opacity=".7" />
+    </svg>
+  );
+}
+
+function StylesIcon() {
+  return (
+    <svg viewBox="0 0 18 18" aria-hidden>
+      <rect x="2.5" y="3" width="13" height="4.5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="2.5" y="10.5" width="13" height="4.5" rx="1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M5 5.25h4M5 12.75h4" stroke="currentColor" strokeWidth="1.1" opacity=".7" />
+    </svg>
+  );
+}
+
 function CfIcon() {
   return (
     <svg viewBox="0 0 18 18" aria-hidden>
@@ -115,7 +141,7 @@ function CfIcon() {
   );
 }
 
-export function FormatToolbar({ state, onFormat, onConditional, onOpenChart }: Props) {
+export function FormatToolbar({ state, onFormat, onConditional, onOpenChart, brushMode, onBrushArm, onBrushCancel, stylesOpen, onOpenStyles }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<"font" | "fill" | "cf" | "border" | null>(null);
   const [cfFormula, setCfFormula] = useState("=A1>0");
@@ -137,7 +163,7 @@ export function FormatToolbar({ state, onFormat, onConditional, onOpenChart }: P
 
   return (
     <div className="fmt-toolbar" ref={rootRef} aria-label="格式工具栏">
-      <div className="fmt-group">
+      <div className="fmt-group" data-label="数字格式">
         <select
           className="fmt-select num"
           value={numberValue}
@@ -179,7 +205,7 @@ export function FormatToolbar({ state, onFormat, onConditional, onOpenChart }: P
       </div>
 
       <div className="fmt-divider" />
-      <div className="fmt-group">
+      <div className="fmt-group" data-label="字体">
         <button
           className={`fmt-btn letter${state.bold ? " active" : ""}`}
           onClick={() => onFormat({ type: "bold" })}
@@ -279,7 +305,23 @@ export function FormatToolbar({ state, onFormat, onConditional, onOpenChart }: P
       </div>
 
       <div className="fmt-divider" />
-      <div className="fmt-group">
+      <div className="fmt-group" data-label="对齐与边框">
+        <button
+          className={`fmt-btn brush${brushMode !== "off" ? " active" : ""}${brushMode === "locked" ? " locked" : ""}`}
+          title={brushMode === "locked" ? "格式刷 · 连续锁定中（Esc 退出）" : brushMode === "single" ? "格式刷 · 单次，刷完即退出" : "格式刷：单击单次，双击连续刷"}
+          onClick={() => {
+            if (brushMode === "off") onBrushArm("single");
+            else onBrushCancel();
+          }}
+          onDoubleClick={(event) => {
+            event.preventDefault();
+            onBrushArm("locked");
+          }}
+          data-brush={brushMode}
+        >
+          <BrushIcon />
+          {brushMode === "locked" ? "连续刷" : "格式刷"}
+        </button>
         {(["left", "center", "right"] as const).map((kind) => (
           <button
             key={kind}
@@ -393,6 +435,10 @@ export function FormatToolbar({ state, onFormat, onConditional, onOpenChart }: P
           </div>
         ) : null}
       </div>
+      <button className={`fmt-btn styles${stylesOpen ? " active" : ""}`} onClick={onOpenStyles} title="命名样式库">
+        <StylesIcon />
+        样式库
+      </button>
       <button className="fmt-btn chart" onClick={onOpenChart} title="插入图表">
         <ChartIcon />
         图表
@@ -400,3 +446,4 @@ export function FormatToolbar({ state, onFormat, onConditional, onOpenChart }: P
     </div>
   );
 }
+

@@ -122,6 +122,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "soroban_validate_xlsx" => tool_validate(args),
         "soroban_csv_preview" => tool_csv_preview(args),
         "soroban_formula_search" => tool_formula_search(args),
+        "soroban_list_named_styles" => tool_list_named_styles(args),
+        "soroban_list_defined_names" => tool_list_defined_names(args),
         other => Err(format!("不认识的工具：{other}")),
     }
 }
@@ -169,6 +171,24 @@ fn tool_definitions() -> Value {
                     "limit": { "type": "integer", "description": "返回数量，默认 20，最大 100" },
                     "commonOnly": { "type": "boolean", "description": "仅返回常用函数，默认 false" }
                 }
+            }
+        },
+        {
+            "name": "soroban_list_named_styles",
+            "description": "读取 xlsx 自定义部件（SorobanData）中保存的命名单元格样式库：返回样式名、内置标记与格式快照。只读，不修改文件。",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "xlsx 绝对路径" } },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "soroban_list_defined_names",
+            "description": "读取标准 xl/workbook.xml <definedNames> 中的名称管理器条目：返回名称、引用位置与作用域（workbook / sheet）。只读，不修改文件。",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "xlsx 绝对路径" } },
+                "required": ["path"]
             }
         }
     ])
@@ -322,6 +342,137 @@ fn tool_formula_search(args: &Value) -> Result<Value, String> {
     }))
 }
 
+fn xml_unescape(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+fn b64decode(input: &str) -> Option<Vec<u8>> {
+    const ALPHA: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0;
+    for c in input.chars() {
+        if c == '=' {
+            break;
+        }
+        let v = ALPHA.find(c)? as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn parse_soroban_data(custom: &str) -> Option<Value> {
+    let idx = custom.find("name=\"SorobanData\"")?;
+    let open = "<vt:lpwstr>";
+    let lpw = idx + custom[idx..].find(open)? + open.len();
+    let end_rel = custom[lpw..].find("</vt:lpwstr>")?;
+    let encoded = xml_unescape(custom[lpw..lpw + end_rel].trim());
+    let decoded = b64decode(&encoded)?;
+    let text = String::from_utf8(decoded).ok()?;
+    serde_json::from_str::<Value>(&text).ok()
+}
+
+fn tool_list_named_styles(args: &Value) -> Result<Value, String> {
+    let path = absolute_file(args)?;
+    let file = File::open(&path).map_err(|e| format!("打开文件失败：{e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| "不是有效的 xlsx（zip 容器解析失败）".to_string())?;
+    let mut custom = String::new();
+    if let Ok(mut entry) = zip.by_name("docProps/custom.xml") {
+        entry
+            .read_to_string(&mut custom)
+            .map_err(|e| format!("读取 custom.xml 失败：{e}"))?;
+    }
+    let mut styles: Vec<Value> = Vec::new();
+    if let Some(data) = parse_soroban_data(&custom) {
+        if let Some(arr) = data.get("styles").and_then(|v| v.as_array()) {
+            styles = arr.clone();
+        }
+    }
+    Ok(json!({
+        "path": path.display().to_string(),
+        "count": styles.len(),
+        "styles": styles
+    }))
+}
+
+fn parse_defined_names(xml: &str) -> Vec<Value> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut names: Vec<Value> = Vec::new();
+    let mut current_name: Option<String> = None;
+    let mut current_ref = String::new();
+    let mut current_scope = "workbook".to_string();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) if e.name().as_ref() == b"definedName" => {
+                let mut nm: Option<String> = None;
+                let mut sheet_scoped = false;
+                for attr in e.attributes().flatten() {
+                    let key = attr.key.as_ref();
+                    let value = attr.unescape_value().unwrap_or_default().to_string();
+                    if key == b"name" {
+                        nm = Some(value);
+                    } else if key == b"localSheetId" && !value.is_empty() {
+                        sheet_scoped = true;
+                    }
+                }
+                current_name = nm;
+                current_scope = if sheet_scoped { "sheet".to_string() } else { "workbook".to_string() };
+                current_ref.clear();
+            }
+            Ok(Event::Text(t)) => {
+                if current_name.is_some() {
+                    current_ref.push_str(&t.unescape().unwrap_or_default().to_string());
+                }
+            }
+            Ok(Event::End(e)) if e.name().as_ref() == b"definedName" => {
+                if let Some(n) = current_name.take() {
+                    names.push(json!({
+                        "name": n,
+                        "formulaOrRefString": current_ref.trim().to_string(),
+                        "scope": current_scope
+                    }));
+                }
+                current_ref.clear();
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => break,
+            _ => {}
+        }
+    }
+    names
+}
+
+fn tool_list_defined_names(args: &Value) -> Result<Value, String> {
+    let path = absolute_file(args)?;
+    let file = File::open(&path).map_err(|e| format!("打开文件失败：{e}"))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| "不是有效的 xlsx（zip 容器解析失败）".to_string())?;
+    let mut xml = String::new();
+    {
+        let mut entry = zip
+            .by_name("xl/workbook.xml")
+            .map_err(|_| "缺少 xl/workbook.xml".to_string())?;
+        entry
+            .read_to_string(&mut xml)
+            .map_err(|e| format!("读取 workbook.xml 失败：{e}"))?;
+    }
+    let names = parse_defined_names(&xml);
+    Ok(json!({
+        "path": path.display().to_string(),
+        "count": names.len(),
+        "names": names
+    }))
+}
+
 fn tool_csv_preview(args: &Value) -> Result<Value, String> {
     let path = absolute_file(args)?;
     let delimiter = args
@@ -436,5 +587,42 @@ mod tests {
             .unwrap()
             .iter()
             .any(|item| item["name"] == "TODAY"));
+    }
+
+    #[test]
+    fn b64decode_known_vector() {
+        let decoded = b64decode("SGVsbG8=").unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), "Hello");
+    }
+
+    #[test]
+    fn parse_soroban_data_reads_styles() {
+        let custom = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">
+<Property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="SorobanData"><vt:lpwstr>eyJzdHlsZXMiOlt7ImlkIjoic3R5bGUtMSIsIm5hbWUiOiLmoIfpopgiLCJzdHlsZSI6e319XX0=</vt:lpwstr></Property>
+</Properties>"#;
+        let data = parse_soroban_data(custom).unwrap();
+        assert_eq!(data["styles"].as_array().unwrap().len(), 1);
+        assert_eq!(data["styles"][0]["name"], "标题");
+    }
+
+    #[test]
+    fn parse_defined_names_reads_workbook_scope() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheets><sheet name="销售" sheetId="1" r:id="rId1"/></sheets>
+<definedNames count="2">
+<definedName name="销售额">A1:B10</definedName>
+<definedName name="跨表" localSheetId="sheetId2">明细!D2:D13</definedName>
+</definedNames>
+</workbook>"#;
+        let names = parse_defined_names(xml);
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[0]["name"], "销售额");
+        assert_eq!(names[0]["formulaOrRefString"], "A1:B10");
+        assert_eq!(names[0]["scope"], "workbook");
+        assert_eq!(names[1]["name"], "跨表");
+        assert_eq!(names[1]["formulaOrRefString"], "明细!D2:D13");
+        assert_eq!(names[1]["scope"], "sheet");
     }
 }
