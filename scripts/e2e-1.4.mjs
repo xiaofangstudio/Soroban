@@ -19,6 +19,7 @@ const page = pages.find((p) => p.url().includes("1421") || p.url().includes("tau
 if (!page) throw new Error("找不到 Soroban 窗口页面");
 
 let errors = [];
+await page.waitForFunction(() => window.__soroban && typeof window.__soroban.back === "function", { timeout: 15000 });
 page.on("console", (m) => {
   if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) errors.push(m.text());
 });
@@ -105,6 +106,7 @@ assert.equal(c3.v, 100, `跨表名称求值错误：${JSON.stringify(c3)}`);
 const priceId = (await page.evaluate(() => window.__soroban.listDefinedNames())).find((i) => i.name === "单价").id;
 const renameRes = await page.evaluate(([id, n]) => window.__soroban.renameDefinedName(id, n), [priceId, "单价2"]);
 assert.equal(renameRes.ok, true, renameRes.message);
+await sleep(300);
 names = await page.evaluate(() => window.__soroban.listDefinedNames());
 assert.ok(names.some((i) => i.name === "单价2"), "重命名后列表未更新");
 c2 = await cellInSheet(sheet1, 1, 2);

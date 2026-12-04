@@ -9,6 +9,7 @@ export type PrintSettings = {
   orientation: PrintOrientation;
   scaleMode: PrintScaleMode;
   percent: number;
+  marginMm: number;
   showHeader: boolean;
   showFooter: boolean;
   showGrid: boolean;
@@ -50,6 +51,7 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   orientation: "portrait",
   scaleMode: "fit",
   percent: 100,
+  marginMm: 12,
   showHeader: true,
   showFooter: true,
   showGrid: true,
@@ -95,6 +97,7 @@ export function normalizePrintSettings(input: Partial<PrintSettings>): PrintSett
     orientation: input.orientation === "landscape" ? "landscape" : "portrait",
     scaleMode: input.scaleMode === "percent" ? "percent" : "fit",
     percent: [100, 90, 80, 70].includes(percent) ? percent : 100,
+    marginMm: [8, 12, 20].includes(Number(input.marginMm)) ? Number(input.marginMm) : 12,
     showHeader: input.showHeader !== false,
     showFooter: input.showFooter !== false,
     showGrid: input.showGrid !== false,
@@ -174,7 +177,7 @@ export function buildPrintPreview(input: {
   const paper = paperSize(settings.orientation);
   const pageWidth = paper.width * MM_TO_PX;
   const pageHeight = paper.height * MM_TO_PX;
-  const padding = PADDING_MM * MM_TO_PX;
+  const padding = (settings.marginMm ?? PADDING_MM) * MM_TO_PX;
   const contentWidth = pageWidth - padding * 2;
   const contentHeight = pageHeight - padding * 2 - (settings.showHeader ? HEADER_H : 0) - (settings.showFooter ? FOOTER_H : 0) - PAGE_GAP;
 

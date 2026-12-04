@@ -89,6 +89,7 @@ assert.equal(await page.evaluate(() => document.querySelector(".name-box")?.text
 const fxBefore = await page.evaluate(() => document.querySelector(".fx-input")?.value);
 assert.equal(fxBefore, "");
 await page.click(".fx-input");
+await sleep(150);
 await page.type(".fx-input", "=SUM(D2:D13)");
 await page.keyboard.press("Enter");
 await sleep(700);

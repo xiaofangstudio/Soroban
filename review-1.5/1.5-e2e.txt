@@ -1,0 +1,22 @@
+PASS 欢迎页版本 v1.5.0 — v1.5.0
+PASS 存在页面布局页签
+PASS 页签含纸张方向/页边距/打印区域/网格线/缩放 — 纵向横向纸张方向常规窄宽页边距设为选区清除区域区域 整表打印区域打印网格线 开网格线适应一页100%90%80%70%缩放打印预览预览
+PASS 切横向
+PASS 页边距选窄
+PASS 设置写入 orientation=landscape — {"area":null,"areaSheet":null,"orientation":"landscape","scaleMode":"fit","percent":100,"marginMm":8,"showHeader":true,"showFooter":true,"showGrid":true,"header":"{sheet}","footer":"小方工作室"}
+PASS 设置写入 marginMm=8 — 8
+PASS 设为选区
+PASS 打印区域写入 A1:B3 — A1:B3
+PASS 网格线可关
+PASS 网格线关闭写入 — false
+PASS 缩放 80%
+PASS 缩放写入 80/percent — percent/80
+PASS 打开打印预览
+PASS 预览徽标显示横向 — A4 · 横向 · 1 页
+PASS 清除区域
+PASS 清除后 area=null — null
+PASS 保存 xlsx 存在 — 7219 B
+PASS 三处 exe 版本 1.5.0 — ["1.5.0","1.5.0","1.5.0"]
+PASS 三处 exe 哈希一致 — ["AC0F5A1C9FCA6EAE2F01FC4EDE1537E0136E1E9371168AD44DA04A60954F6821","AC0F5A1C9FCA6EAE2F01FC4EDE1537E0136E1E9371168AD44DA04A60954F6821","AC0F5A1C9FCA6EAE2F01FC4EDE1537E0136E1E9371168AD44DA04A60954F6821"]
+PASS 安装包存在
+PASS 控制台 0 错误

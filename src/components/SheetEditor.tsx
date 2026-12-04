@@ -24,7 +24,6 @@ import type { FUniver } from "@univerjs/presets";
 import type { FRange, FWorkbook, FWorksheet } from "@univerjs/sheets/facade";
 import type { IWorkbookData } from "@univerjs/core";
 import { WrapStrategy } from "@univerjs/core";
-import { IDefinedNamesService, Lexer, LexerTreeBuilder, IFormulaCurrentConfigService } from "@univerjs/engine-formula";
 import LuckyExcel from "@mertdeveci55/univer-import-export";
 import { FORMULA_COUNT, searchFormulas, suggestFormulas } from "../lib/formulas";
 import type { FormulaInfo } from "../lib/formulas";
@@ -121,6 +120,9 @@ import {
   validateDefinedNameName,
   validateDefinedNameRef,
   writeDefinedNames,
+  expandNamesInFormula,
+  formulaReferencesName,
+  replaceNameInFormula,
 } from "../lib/definedNames";
 import type { DefinedNameEntry } from "../lib/definedNames";
 import type { FDataValidation } from "@univerjs/sheets-data-validation/facade";
@@ -319,10 +321,9 @@ export type EditorHandle = {
   renameDefinedName: (id: string, name: string) => { ok: boolean; message: string };
   deleteDefinedName: (id: string) => { ok: boolean; message: string };
   setCell: (row: number, column: number, text: string) => void;
+  cellFormula: (row: number, column: number) => string | null;
   namesPanelOpen: () => boolean;
   openNames: () => void;
-      debugDn: () => unknown;
-      debugLexer: (formula: string) => unknown;
   brushState: () => { mode: BrushMode; source: string };
   armBrush: (mode: "single" | "locked") => { ok: boolean; message: string };
   cancelBrush: () => void;
@@ -794,6 +795,14 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
   const skipSelectRef = useRef(false);
   const editingRef = useRef(false);
   const formulaOriginalRef = useRef("");
+  const lastEditCellRef = useRef<{ row: number; column: number } | null>(null);
+  /** 单元格 -> 含名称的原始公式文本（展开层侧记，用于编辑栏显示与重命名/删除后重提）。 */
+  const formulaOriginalsRef = useRef<Map<string, string>>(new Map());
+  /** 单元格 -> 删除名称后的固定错误结果（#NAME?）。 */
+  const formulaErrorsRef = useRef<Map<string, string>>(new Map());
+  /** 侧记撤销栈：每项记录一次侧记变更前的值；撤销/重做需与 Univer 命令栈同步。 */
+  const sidecarUndoStackRef = useRef<{ key: string; before: string | null }[]>([]);
+  const sidecarRedoStackRef = useRef<{ key: string; before: string | null }[]>([]);
   const callbacksRef = useRef({ onReady, onSheetCount, onDirty, onError, onInfo, onState });
   callbacksRef.current = { onReady, onSheetCount, onDirty, onError, onInfo, onState };
   const suggestions = useMemo(
@@ -1099,6 +1108,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
 
   const syncActiveCell = useCallback(() => {
     const sheet = apiRef.current?.getActiveWorkbook()?.getActiveSheet();
+    const editing = editingRef.current || document.activeElement === inputRef.current;
     const cell = sheet?.getSelection()?.getCurrentCell();
     if (!sheet || !cell) {
       setActiveAddr("A1");
@@ -1106,16 +1116,18 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       setCellToolState(EMPTY_CELL_TOOLS);
       setDataContext(EMPTY_DATA_CONTEXT);
       setFreezeInfo(null);
-      if (!editingRef.current) setCellText("");
+      if (!editing) setCellText("");
       return;
     }
     setActiveAddr(`${columnLetter(cell.startColumn)}${cell.startRow + 1}`);
     setActiveRow(cell.startRow);
     setActiveColumn(cell.startColumn);
     setCellToolState(readCellToolState(sheet, cell.startRow, cell.startColumn));
-    if (!editingRef.current) {
+    if (!editing) {
       const range = sheet.getRange(cell.startRow, cell.startColumn);
-      const formula = range.getFormula();
+      const key = cellKey(sheet.getSheetId(), cell.startRow, cell.startColumn);
+      const sidecar = formulaOriginalsRef.current.get(key);
+      const formula = sidecar ?? range.getFormula();
       const value = range.getValue();
       setCellText(formula || (value === null || value === undefined ? "" : String(value)));
       setFormatState(readFormatState(range));
@@ -1403,6 +1415,106 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
     }
   }, []);
 
+  const cellKey = (sheetId: string, row: number, column: number) => `${sheetId}!${row}!${column}`;
+
+  const recordSidecarMutation = (key: string, prev: string | null) => {
+    sidecarUndoStackRef.current.push({ key, before: prev });
+    sidecarRedoStackRef.current = [];
+  };
+  /** 兜底：引擎单元格既无公式也无值时，对应侧记条目一并清除。 */
+  const reconcileSidecar = () => {
+    const book = apiRef.current?.getActiveWorkbook();
+    if (!book) return;
+    for (const [key] of [...formulaOriginalsRef.current.entries()]) {
+      const parts = key.split("!");
+      if (parts.length !== 3) continue;
+      const [sid, r, c] = parts;
+      const sh = book.getSheetBySheetId(sid);
+      if (!sh) continue;
+      const range = sh.getRange(Number(r), Number(c));
+      const v = range.getValue();
+      const f = range.getFormula();
+      if ((v === null || v === undefined) && !f) formulaOriginalsRef.current.delete(key);
+    }
+  };
+  const applySidecarUndo = () => {
+    const entry = sidecarUndoStackRef.current.pop();
+    if (!entry) return;
+    const current = formulaOriginalsRef.current.get(entry.key) ?? null;
+    sidecarRedoStackRef.current.push({ key: entry.key, before: current });
+    if (entry.before === null) formulaOriginalsRef.current.delete(entry.key);
+    else formulaOriginalsRef.current.set(entry.key, entry.before);
+  };
+  const applySidecarRedo = () => {
+    const entry = sidecarRedoStackRef.current.pop();
+    if (!entry) return;
+    const current = formulaOriginalsRef.current.get(entry.key) ?? null;
+    sidecarUndoStackRef.current.push({ key: entry.key, before: current });
+    if (entry.before === null) formulaOriginalsRef.current.delete(entry.key);
+    else formulaOriginalsRef.current.set(entry.key, entry.before);
+  };
+
+  /**
+   * 提交公式：先把名称递归展开为真实引用再写入引擎；侧记原始（含名称）公式用于显示与重提。
+   * 循环引用固定写 `#CIRC!`；删除名称后的公式由删除流程固定写 `#NAME?`。
+   */
+  const submitFormulaCell = useCallback(
+    (row: number, column: number, original: string, names: DefinedNameEntry[]) => {
+      const sheet = apiRef.current?.getActiveWorkbook()?.getActiveSheet();
+      if (!sheet) return;
+      const range = sheet.getRange(row, column);
+      const key = cellKey(sheet.getSheetId(), row, column);
+      formulaErrorsRef.current.delete(key);
+      recordSidecarMutation(key, formulaOriginalsRef.current.get(key) ?? null);
+      const expanded = expandNamesInFormula(original, names);
+      if (expanded.circular) {
+        formulaOriginalsRef.current.set(key, original);
+        range.setValue("#CIRC!");
+        return;
+      }
+      const engineFormula = expanded.formula;
+      // 无论是否命中名称，侧记都保留原始公式；快照序列化统一从侧记回贴 `.f`。
+      formulaOriginalsRef.current.set(key, original);
+      range.setValue(engineFormula);
+    },
+    [],
+  );
+
+  /** 重命名后按侧记把旧名替换为新名并重新提交。 */
+  const resubmitAfterRename = useCallback(
+    (oldName: string, newName: string, nextNames: DefinedNameEntry[]) => {
+      const originals = formulaOriginalsRef.current;
+      for (const [key, original] of [...originals.entries()]) {
+        if (!formulaReferencesName(original, oldName)) continue;
+        const nextOriginal = replaceNameInFormula(original, oldName, newName);
+        originals.set(key, nextOriginal);
+        const [sheetId, r, c] = key.split("!");
+        const sheet = apiRef.current?.getActiveWorkbook()?.getSheets().find((s) => s.getSheetId() === sheetId);
+        if (!sheet) continue;
+        const row = Number(r);
+        const col = Number(c);
+        const expanded = expandNamesInFormula(nextOriginal, nextNames);
+        const target = sheet.getRange(row, col);
+        if (expanded.circular) target.setValue("#CIRC!");
+        else target.setValue(expanded.formula);
+      }
+    },
+    [],
+  );
+
+  /** 删除名称后，引用它的公式保留原令牌，结果固定为 `#NAME?`。 */
+  const markDeletedNameCells = useCallback((name: string) => {
+    const originals = formulaOriginalsRef.current;
+    for (const [key, original] of [...originals.entries()]) {
+      if (!formulaReferencesName(original, name)) continue;
+      formulaErrorsRef.current.set(key, "#NAME?");
+      const [sheetId, r, c] = key.split("!");
+      const sheet = apiRef.current?.getActiveWorkbook()?.getSheets().find((s) => s.getSheetId() === sheetId);
+      if (!sheet) continue;
+      sheet.getRange(Number(r), Number(c)).setValue("#NAME?");
+    }
+  }, []);
+
   const saveDefinedName = useCallback(
     (rawName: string, rawRef: string): { ok: boolean; message: string } => {
       const existing = definedNames.map((item) => item.name);
@@ -1435,25 +1547,28 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       removeDefinedNameFromEngine(target.name);
       const next: DefinedNameEntry = { ...target, name: nameCheck.trimmed };
       pushDefinedNameToEngine(next);
-      setDefinedNames((prev) => prev.map((item) => (item.id === id ? next : item)));
+      const nextNames = definedNames.map((item) => (item.id === id ? next : item));
+      setDefinedNames(nextNames);
+      resubmitAfterRename(target.name, next.name, nextNames);
       recalcFormulas();
       callbacksRef.current.onDirty();
       return { ok: true, message: `已改名为「${nameCheck.trimmed}」` };
     },
-    [definedNames, pushDefinedNameToEngine, recalcFormulas],
+    [definedNames, pushDefinedNameToEngine, resubmitAfterRename, recalcFormulas],
   );
 
   const deleteDefinedNameById = useCallback(
     (id: string): { ok: boolean; message: string } => {
       const target = definedNames.find((item) => item.id === id);
       if (!target) return { ok: false, message: "名称不存在" };
+      markDeletedNameCells(target.name);
       removeDefinedNameFromEngine(target.name);
       setDefinedNames((prev) => prev.filter((item) => item.id !== id));
       recalcFormulas();
       callbacksRef.current.onDirty();
       return { ok: true, message: `已删除名称「${target.name}」` };
     },
-    [definedNames, removeDefinedNameFromEngine, recalcFormulas],
+    [definedNames, removeDefinedNameFromEngine, markDeletedNameCells, recalcFormulas],
   );
 
   const setCellValue = useCallback(
@@ -1463,14 +1578,14 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       const range = sheet.getRange(row, column);
       const trimmed = text.trim();
       if (trimmed === "") range.setValue({ v: null, f: null, p: null });
-      else if (trimmed.startsWith("=")) range.setValue(trimmed);
+      else if (trimmed.startsWith("=")) submitFormulaCell(row, column, trimmed, definedNames);
       else if (/^-?\d+(\.\d+)?$/.test(trimmed)) range.setValue(Number(trimmed));
       else range.setValue(text);
       recalcFormulas();
       callbacksRef.current.onDirty();
       window.setTimeout(() => syncActiveCell(), 200);
     },
-    [recalcFormulas, syncActiveCell],
+    [definedNames, submitFormulaCell, recalcFormulas, syncActiveCell],
   );
 
   const setBrushBoth = useCallback((mode: BrushMode) => {
@@ -1996,7 +2111,10 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
     setSuggestPrefix(null);
     setLibraryOpen(false);
     const sheet = apiRef.current?.getActiveWorkbook()?.getActiveSheet();
-    const cell = sheet?.getSelection()?.getCurrentCell();
+    // 以最近选中的单元格为权威目标；选区在 fx-input 聚焦后可能丢失或回落到旧选区。
+    let cell: { startRow: number; startColumn: number } | null = lastEditCellRef.current
+      ? { startRow: lastEditCellRef.current.row, startColumn: lastEditCellRef.current.column }
+      : (sheet?.getSelection()?.getCurrentCell() ?? null);
     if (!sheet || !cell) return;
     const text = cellText;
     if (text === formulaOriginalRef.current) {
@@ -2004,13 +2122,19 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       return;
     }
     const range = sheet.getRange(cell.startRow, cell.startColumn);
+    const key = cellKey(sheet.getSheetId(), cell.startRow, cell.startColumn);
+    if (!text.startsWith("=")) recordSidecarMutation(key, formulaOriginalsRef.current.get(key) ?? null);
     if (text.trim() === "") {
+      formulaOriginalsRef.current.delete(key);
+      formulaErrorsRef.current.delete(key);
       range.setValue({ v: null, f: null, p: null });
     } else if (text.startsWith("=")) {
-      range.setValue(text);
+      submitFormulaCell(cell.startRow, cell.startColumn, text.trim(), definedNames);
     } else if (/^-?\d+(\.\d+)?$/.test(text.trim())) {
+      formulaOriginalsRef.current.delete(key);
       range.setValue(Number(text.trim()));
     } else {
+      formulaOriginalsRef.current.delete(key);
       range.setValue(text);
     }
     try {
@@ -2024,7 +2148,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       syncActiveCell();
       setChartTick((tick) => tick + 1);
     }, 240);
-  }, [cellText, syncActiveCell]);
+  }, [cellText, definedNames, submitFormulaCell, syncActiveCell]);
 
   const sortByKeys = useCallback((keys: SortKey[]) => {
     const book = apiRef.current?.getActiveWorkbook();
@@ -2737,7 +2861,35 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
         matches: findMatches.length,
         index: findMatches.length ? findIndex + 1 : 0,
       }),
-      getSnapshot: () => apiRef.current?.getActiveWorkbook()?.save() ?? null,
+      getSnapshot: () => {
+        const snap = apiRef.current?.getActiveWorkbook()?.save() ?? null;
+        if (!snap) return null;
+        // 编辑栏 / 快照 `.f` 显示原始（含名称）公式；引擎内部保存的是展开后的引用。
+        for (const [key, original] of formulaOriginalsRef.current) {
+          const parts = key.split("!");
+          if (parts.length !== 3) continue;
+          const [sheetId, r, c] = parts;
+          const sheetSnap = snap.sheets?.[sheetId];
+          if (!sheetSnap) continue;
+          sheetSnap.cellData = sheetSnap.cellData ?? {};
+          const rowIdx = Number(r);
+          const colIdx = Number(c);
+          const book = apiRef.current?.getActiveWorkbook();
+          const sh = book?.getSheetBySheetId(sheetId);
+          if (sh) {
+            const erange = sh.getRange(rowIdx, colIdx);
+            const ev = erange.getValue();
+            const ef = erange.getFormula();
+            // 引擎已空则不据侧记凭空造 cell（撤销回空场景）。
+            if ((ev === null || ev === undefined) && !ef) continue;
+          }
+          sheetSnap.cellData[rowIdx] = sheetSnap.cellData[rowIdx] ?? {};
+          const cell = sheetSnap.cellData[rowIdx][colIdx] ?? { v: null };
+          cell.f = original;
+          sheetSnap.cellData[rowIdx][colIdx] = cell;
+        }
+        return snap;
+      },
       undo: () => {
         apiRef.current?.getActiveWorkbook()?.undo();
       },
@@ -2747,6 +2899,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       sheetCount: () => apiRef.current?.getActiveWorkbook()?.getSheets().length ?? 0,
       sheetTabs: () => tabs.map((tab) => ({ id: tab.id, name: tab.name, color: tab.color })),
       selectCell: (row, column) => {
+        lastEditCellRef.current = { row, column };
         apiRef.current?.getActiveWorkbook()?.getActiveSheet()?.getRange(row, column).activate();
         syncActiveCell();
         applyBrushAtActive();
@@ -2853,97 +3006,14 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       renameDefinedName: renameDefinedNameById,
       deleteDefinedName: deleteDefinedNameById,
       setCell: setCellValue,
+      cellFormula: (row: number, column: number) => {
+        const sheet = apiRef.current?.getActiveWorkbook()?.getActiveSheet();
+        if (!sheet) return null;
+        const key = cellKey(sheet.getSheetId(), row, column);
+        return formulaOriginalsRef.current.get(key) ?? sheet.getRange(row, column).getFormula();
+      },
       namesPanelOpen: () => nameManagerOpen,
       openNames: () => setNameManagerOpen(true),
-      debugDn: () => {
-        const book = apiRef.current?.getActiveWorkbook() as unknown as {
-          getId?: () => string;
-          getDefinedNames?: () => Array<{ getName?: () => string; getFormulaOrRefString?: () => string; name?: string; formulaOrRefString?: string }>;
-        };
-        const unitId = book?.getId?.() ?? "";
-        const arr = book?.getDefinedNames?.() ?? [];
-        const injector = univerRef.current?.__getInjector?.();
-        let svc: any = null;
-        let svcErr: string | null = null;
-        try {
-          svc = injector?.get?.(IDefinedNamesService);
-        } catch (e) {
-          svcErr = e instanceof Error ? e.message : String(e);
-        }
-        let svcDump: unknown = null;
-        if (svc) {
-          const map = svc.getDefinedNameMap?.(unitId);
-          svcDump = {
-            empty: svc.getAllDefinedNamesIsEmpty?.(),
-            unitMap: map ? Object.values(map).map((d: any) => ({ name: d?.name, ref: d?.formulaOrRefString, scope: d?.localSheetId })) : [],
-            allUnits: svc.getAllDefinedNames?.() ? Object.keys(svc.getAllDefinedNames()!) : [],
-          };
-        }
-        const facadeInternal = (book as any)?._definedNamesService;
-        let facadeSvcDump: unknown = null;
-        if (facadeInternal) {
-          const map = facadeInternal.getDefinedNameMap?.(unitId);
-          facadeSvcDump = {
-            sameAsRoot: facadeInternal === svc,
-            empty: facadeInternal.getAllDefinedNamesIsEmpty?.(),
-            unitMap: map ? Object.values(map).map((d: any) => ({ name: d?.name, ref: d?.formulaOrRefString, scope: d?.localSheetId })) : [],
-          };
-        }
-        let configDump: unknown = null;
-        let lookupDump: unknown = null;
-        let lexerDump: unknown = null;
-        try {
-          const cfg = injector?.get?.(IFormulaCurrentConfigService) as any;
-          if (cfg) {
-            configDump = { execUnit: cfg.getExecuteUnitId?.(), execSub: cfg.getExecuteSubUnitId?.() };
-            if (svc) {
-              lookupDump = {
-                noSheet: svc.getValueByName?.(unitId, "Xing")?.name ?? null,
-                withSheet: svc.getValueByName?.(unitId, "Xing", cfg.getExecuteSubUnitId?.())?.name ?? null,
-                wrongUnit: svc.getValueByName?.("nope", "Xing")?.name ?? null,
-              };
-            }
-          }
-        } catch (e) {
-          configDump = { error: e instanceof Error ? e.message : String(e) };
-        }
-        try {
-          const lexer = injector?.get?.(Lexer) as any;
-          if (lexer?._definedNamesService) {
-            const ls = lexer._definedNamesService;
-            const lmap = ls.getDefinedNameMap?.(unitId);
-            lexerDump = {
-              sameAsRoot: ls === svc,
-              empty: ls.getAllDefinedNamesIsEmpty?.(),
-              unitMap: lmap ? Object.values(lmap).map((d: any) => ({ name: d?.name, ref: d?.formulaOrRefString, scope: d?.localSheetId })) : [],
-            };
-          } else {
-            lexerDump = "lexer service missing";
-          }
-        } catch (e) {
-          lexerDump = { error: e instanceof Error ? e.message : String(e) };
-        }
-        return {
-          unitId,
-          facade: arr.map((d) => ({ name: d.getName?.() ?? d.name ?? "", ref: d.getFormulaOrRefString?.() ?? d.formulaOrRefString })),
-          svc: svcDump,
-          svcErr,
-          facadeSvc: facadeSvcDump,
-          lexer: lexerDump,
-          config: configDump,
-          lookup: lookupDump,
-        };
-      },
-      debugLexer: (formula: string) => {
-        const injector = univerRef.current?.__getInjector?.();
-        try {
-          const tree = injector?.get?.(LexerTreeBuilder) as any;
-          const nodes = tree?.sequenceNodesBuilder?.(formula) ?? [];
-          return nodes.map((n: any) => (typeof n === "string" ? { s: n } : { type: n.nodeType, token: n.token }));
-        } catch (e) {
-          return { error: e instanceof Error ? e.message : String(e) };
-        }
-      },
       brushState: () => ({ mode: brushModeRef.current, source: brushSourceRef.current }),
       armBrush,
       cancelBrush,
@@ -3075,6 +3145,10 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       if (disposed) return;
       const book = univerAPI.createWorkbook(snapshot ?? {});
       bookRef.current = book;
+      formulaOriginalsRef.current.clear();
+      formulaErrorsRef.current.clear();
+      sidecarUndoStackRef.current = [];
+      sidecarRedoStackRef.current = [];
       if (definedNameRecords.length > 0) {
         try {
           const wb = book as unknown as {
@@ -3168,6 +3242,16 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
         if (disposed) return;
         bookListener = book.onCommandExecuted((command) => {
           const id = String((command as { id?: string })?.id ?? "?");
+          if (id === "univer.command.undo" || id === "univer.command.redo") {
+            if (id === "univer.command.undo") applySidecarUndo();
+            else applySidecarRedo();
+            reconcileSidecar();
+            window.setTimeout(() => {
+              syncActiveCell();
+              setChartTick((tick) => tick + 1);
+            }, 60);
+            return;
+          }
           const viewOnly =
             id.startsWith("sheet.operation.") ||
             id.includes("selection") ||
@@ -3364,6 +3448,36 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
             onAddSheet={addSheet}
             onPivot={openPivot}
           />
+        ) : null}
+        {ribbonTab === "页面布局" ? (
+          <>
+            <RibbonGroup label="纸张方向">
+              <RibbonChoice label="纵向" active={printSettings.orientation === "portrait"} onClick={() => updatePrintSettings({ orientation: "portrait" })} />
+              <RibbonChoice label="横向" active={printSettings.orientation === "landscape"} onClick={() => updatePrintSettings({ orientation: "landscape" })} />
+            </RibbonGroup>
+            <RibbonGroup label="页边距">
+              <RibbonChoice label="常规" active={printSettings.marginMm === 12} onClick={() => updatePrintSettings({ marginMm: 12 })} />
+              <RibbonChoice label="窄" active={printSettings.marginMm === 8} onClick={() => updatePrintSettings({ marginMm: 8 })} />
+              <RibbonChoice label="宽" active={printSettings.marginMm === 20} onClick={() => updatePrintSettings({ marginMm: 20 })} />
+            </RibbonGroup>
+            <RibbonGroup label="打印区域">
+              <RibbonButton icon={<IconGrid />} label="设为选区" onClick={printUseSelection} />
+              <RibbonButton icon={<IconGrid />} label="清除区域" onClick={printUseAll} />
+              <div className="rb-stats"><span>区域 <b>{printSettings.area ?? "整表"}</b></span></div>
+            </RibbonGroup>
+            <RibbonGroup label="网格线">
+              <RibbonChoice label={printSettings.showGrid ? "打印网格线 开" : "打印网格线 关"} active={printSettings.showGrid} onClick={() => updatePrintSettings({ showGrid: !printSettings.showGrid })} />
+            </RibbonGroup>
+            <RibbonGroup label="缩放">
+              <RibbonChoice label="适应一页" active={printSettings.scaleMode === "fit"} onClick={() => updatePrintSettings({ scaleMode: "fit" })} />
+              {[100, 90, 80, 70].map((percent) => (
+                <RibbonChoice key={percent} label={`${percent}%`} active={printSettings.scaleMode === "percent" && printSettings.percent === percent} onClick={() => updatePrintSettings({ scaleMode: "percent", percent })} />
+              ))}
+            </RibbonGroup>
+            <RibbonGroup label="预览">
+              <RibbonButton icon={<IconPrint />} label="打印预览" onClick={openPrint} active={printOpen} />
+            </RibbonGroup>
+          </>
         ) : null}
         {ribbonTab === "插入" ? (
           <>
@@ -3578,6 +3692,8 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
             const input = e.currentTarget;
             editingRef.current = true;
             setFormulaEditing(true);
+            const sel = apiRef.current?.getActiveWorkbook()?.getActiveSheet()?.getSelection()?.getCurrentCell();
+            if (sel) lastEditCellRef.current = { row: sel.startRow, column: sel.startColumn };
             if (skipSelectRef.current) {
               skipSelectRef.current = false;
               window.requestAnimationFrame(() =>

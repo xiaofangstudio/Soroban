@@ -41,7 +41,7 @@ type CsvPending = {
 
 const XLSX_FILTER = [{ name: "Excel 工作簿", extensions: ["xlsx"] }];
 const CSV_FILTER = [{ name: "CSV / TSV / TXT 数据", extensions: ["csv", "tsv", "txt"] }];
-const RIBBON_TABS = ["开始", "数据", "插入", "公式", "审阅", "视图", "导出"] as const;
+const RIBBON_TABS = ["开始", "插入", "页面布局", "公式", "数据", "审阅", "视图", "导出"] as const;
 type RibbonTab = (typeof RIBBON_TABS)[number];
 
 export default function App() {
@@ -584,10 +584,9 @@ export default function App() {
       renameDefinedName: (id: string, name: string) => editorRef.current?.renameDefinedName(id, name) ?? { ok: false, message: "尚未就绪" },
       deleteDefinedName: (id: string) => editorRef.current?.deleteDefinedName(id) ?? { ok: false, message: "尚未就绪" },
       setCell: (row: number, column: number, text: string) => editorRef.current?.setCell(row, column, text),
+      cellFormula: (row: number, column: number) => editorRef.current?.cellFormula(row, column) ?? null,
       namesPanelOpen: () => editorRef.current?.namesPanelOpen() ?? false,
       openNames: () => editorRef.current?.openNames(),
-      debugDn: () => editorRef.current?.debugDn() ?? [],
-      debugLexer: (f: string) => editorRef.current?.debugLexer(f) ?? [],
       brushState: () => editorRef.current?.brushState() ?? { mode: "off", source: "" },
       armBrush: (mode: "single" | "locked") => editorRef.current?.armBrush(mode) ?? { ok: false, message: "尚未就绪" },
       cancelBrush: () => editorRef.current?.cancelBrush(),

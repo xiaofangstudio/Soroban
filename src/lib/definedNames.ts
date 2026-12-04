@@ -57,14 +57,15 @@ export function normalizeRef(raw: string): string {
   return raw.trim().replace(/^=/, "").replaceAll("$", "").trim();
 }
 
-/** 引用合法性：单元格 / 区域 / 跨工作表引用。 */
+/** 引用合法性：单元格 / 区域 / 跨工作表引用，或由名称、引用、数字与运算符组成的表达式。 */
 export function validateDefinedNameRef(raw: string): { ok: boolean; message: string; ref: string } {
   const ref = normalizeRef(raw);
   if (!ref) return { ok: false, message: "引用不能为空", ref };
-  if (!REF_PATTERN.test(ref)) {
-    return { ok: false, message: "引用须为单元格（A1）、区域（A1:B10）或跨工作表（Sheet2!A1:B10）", ref };
-  }
-  return { ok: true, message: "", ref };
+  if (REF_PATTERN.test(ref)) return { ok: true, message: "", ref };
+  // 表达式型定义（名称引用名称）：仅允许标识符、单元格/区域引用、数字与算术/比较运算符。
+  const expr = ref.replace(/'[^']*'!/g, "").replace(/[A-Za-z0-9_\u4e00-\u9fff.$:()+\-*/<>=,&\s]/g, "");
+  if (expr.length === 0 && /[+\-*/<>=()]/.test(ref)) return { ok: true, message: "", ref };
+  return { ok: false, message: "引用须为单元格（A1）、区域（A1:B10）、跨工作表（Sheet2!A1:B10）或名称表达式", ref };
 }
 
 /**
@@ -169,18 +170,114 @@ export async function writeDefinedNames(
 
 /** 标识符字符（与名称字符集一致）。 */
 const IDENT_CHAR = /[A-Za-z0-9_\u4e00-\u9fff.]/;
+/** 表达式运算符（用于判断嵌套结果是否需要加括号）。 */
+const EXPR_OP = /[+\-*/<>=(),:]/;
+
+export type ExpandResult = { formula: string; circular: boolean };
+
+/** 扫描公式，对每个标识符整词回调；跳过双引号字符串内的文本。 */
+function scanIdentifiers(formula: string, cb: (token: string, start: number, end: number) => void) {
+  let i = 0;
+  const n = formula.length;
+  let inString = false;
+  while (i < n) {
+    const ch = formula[i];
+    if (ch === '"') {
+      inString = !inString;
+      i += 1;
+      continue;
+    }
+    if (inString) {
+      i += 1;
+      continue;
+    }
+    if (IDENT_CHAR.test(ch)) {
+      let j = i;
+      while (j < n && IDENT_CHAR.test(formula[j])) j += 1;
+      cb(formula.slice(i, j), i, j);
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+}
+
+function expandExpr(expr: string, map: Map<string, DefinedNameEntry>, visited: Set<string>): ExpandResult {
+  let circular = false;
+  let out = "";
+  let i = 0;
+  const n = expr.length;
+  let inString = false;
+  while (i < n) {
+    const ch = expr[i];
+    if (ch === '"') {
+      inString = !inString;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (inString) {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (IDENT_CHAR.test(ch)) {
+      let j = i;
+      while (j < n && IDENT_CHAR.test(expr[j])) j += 1;
+      const token = expr.slice(i, j);
+      const entry = map.get(token.toLowerCase());
+      if (entry) {
+        const key = entry.name.toLowerCase();
+        if (visited.has(key)) {
+          return { formula: "#CIRC!", circular: true };
+        }
+        const next = new Set(visited);
+        next.add(key);
+        const inner = expandExpr(entry.formulaOrRefString, map, next);
+        if (inner.circular) return { formula: "#CIRC!", circular: true };
+        const ref = inner.formula.startsWith("=") ? inner.formula.slice(1) : inner.formula;
+        out += EXPR_OP.test(ref) ? `(${ref})` : ref;
+      } else {
+        out += token;
+      }
+      i = j;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return { formula: out, circular };
+}
 
 /**
- * 把公式中引用的已定义名称按整词替换为其引用串，再交给现有公式引擎求值。
- * - 跳过双引号字符串内的文本；
- * - 仅当标识符与名称大小写不敏感全等时才替换；
- * - 未注册的令牌原样保留（引擎侧按未解析名称处理）。
+ * 把公式中引用的已定义名称递归展开到叶子引用，再交给现有公式引擎求值。
+ * - 跳过双引号字符串；整词、大小写不敏感匹配；
+ * - 名称可引用名称，递归到叶子；检测到循环引用返回 `#CIRC!`；
+ * - 未注册的令牌原样保留。
  */
-export function expandNamesInFormula(formula: string, names: DefinedNameEntry[]): string {
-  if (!formula || names.length === 0) return formula;
-  const byLower = new Map<string, string>();
-  for (const item of names) byLower.set(item.name.toLowerCase(), item.formulaOrRefString);
+export function expandNamesInFormula(formula: string, names: DefinedNameEntry[]): ExpandResult {
+  if (!formula) return { formula, circular: false };
+  const map = new Map<string, DefinedNameEntry>();
+  for (const item of names) map.set(item.name.toLowerCase(), item);
+  if (map.size === 0) return { formula, circular: false };
+  return expandExpr(formula, map, new Set());
+}
 
+/** 公式是否引用了指定名称（整词、大小写不敏感）。 */
+export function formulaReferencesName(formula: string, name: string): boolean {
+  if (!formula || !name) return false;
+  const lower = name.toLowerCase();
+  let hit = false;
+  scanIdentifiers(formula, (token) => {
+    if (token.toLowerCase() === lower) hit = true;
+  });
+  return hit;
+}
+
+/** 把公式里的旧名称整词替换为新名称（用于重命名后按侧记重提）。 */
+export function replaceNameInFormula(formula: string, oldName: string, newName: string): string {
+  if (!formula || !oldName || !newName) return formula;
+  const lower = oldName.toLowerCase();
   let out = "";
   let i = 0;
   const n = formula.length;
@@ -202,8 +299,7 @@ export function expandNamesInFormula(formula: string, names: DefinedNameEntry[])
       let j = i;
       while (j < n && IDENT_CHAR.test(formula[j])) j += 1;
       const token = formula.slice(i, j);
-      const ref = byLower.get(token.toLowerCase());
-      out += ref ?? token;
+      out += token.toLowerCase() === lower ? newName : token;
       i = j;
       continue;
     }
@@ -211,35 +307,4 @@ export function expandNamesInFormula(formula: string, names: DefinedNameEntry[])
     i += 1;
   }
   return out;
-}
-
-/** 公式是否引用了指定名称（整词、大小写不敏感）。 */
-export function formulaReferencesName(formula: string, name: string): boolean {
-  if (!formula || !name) return false;
-  const lower = name.toLowerCase();
-  let i = 0;
-  const n = formula.length;
-  let inString = false;
-  while (i < n) {
-    const ch = formula[i];
-    if (ch === '"') {
-      inString = !inString;
-      i += 1;
-      continue;
-    }
-    if (inString) {
-      i += 1;
-      continue;
-    }
-    if (IDENT_CHAR.test(ch)) {
-      let j = i;
-      while (j < n && IDENT_CHAR.test(formula[j])) j += 1;
-      const token = formula.slice(i, j).toLowerCase();
-      if (token === lower) return true;
-      i = j;
-      continue;
-    }
-    i += 1;
-  }
-  return false;
 }
