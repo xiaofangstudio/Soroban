@@ -22,6 +22,8 @@ export type ChartSpec = {
   y: number;
   width: number;
   height: number;
+  /** 在图上直接标注数值 */
+  showValues?: boolean;
 };
 
 export const CHART_TYPE_LABEL: Record<ChartType, string> = {

@@ -760,6 +760,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
   const [chartTitleTouched, setChartTitleTouched] = useState(false);
   const [chartRange, setChartRange] = useState("A1:B13");
   const [chartError, setChartError] = useState("");
+  const [chartShowValues, setChartShowValues] = useState(false);
   const [chartTick, setChartTick] = useState(0);
   const [charts, setCharts] = useState<ChartSpec[]>([]);
   const [comments, setComments] = useState<CellComment[]>([]);
@@ -2012,12 +2013,13 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       y: Math.min(slot.y, Math.max(0, (host?.clientHeight ?? 500) - slot.height - 8)),
       width: slot.width,
       height: slot.height,
+      showValues: chartShowValues,
     };
     updateCharts([...charts, spec]);
     callbacksRef.current.onDirty();
     setChartOpen(false);
     setChartError("");
-  }, [activeSheetName, chartDataFor, chartRange, chartTitle, chartType, charts, updateCharts]);
+  }, [activeSheetName, chartDataFor, chartRange, chartShowValues, chartTitle, chartType, charts, updateCharts]);
 
   const moveChart = useCallback(
     (id: string, x: number, y: number) => {
@@ -2037,6 +2039,14 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
   const deleteChart = useCallback(
     (id: string) => {
       updateCharts(charts.filter((chart) => chart.id !== id));
+      callbacksRef.current.onDirty();
+    },
+    [charts, updateCharts],
+  );
+
+  const toggleChartValues = useCallback(
+    (id: string) => {
+      updateCharts(charts.map((chart) => (chart.id === id ? { ...chart, showValues: !chart.showValues } : chart)));
       callbacksRef.current.onDirty();
     },
     [charts, updateCharts],
@@ -3844,7 +3854,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
             />
           ))}
           {visibleCharts.map(({ chart, data }) => (
-            <ChartCard key={chart.id} chart={chart} data={data} onMove={moveChart} onDelete={deleteChart} />
+            <ChartCard key={chart.id} chart={chart} data={data} onMove={moveChart} onDelete={deleteChart} onToggleValues={toggleChartValues} />
           ))}
           {chartOpen ? (
             <ChartStudio
@@ -3853,6 +3863,8 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
               range={chartRange}
               data={studioData}
               error={chartError}
+              showValues={chartShowValues}
+              onShowValues={setChartShowValues}
               onType={(next) => {
                 setChartType(next);
                 if (!chartTitleTouched) {

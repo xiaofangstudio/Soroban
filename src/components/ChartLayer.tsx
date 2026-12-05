@@ -9,9 +9,11 @@ type StudioProps = {
   range: string;
   data: ChartData;
   error: string;
+  showValues: boolean;
   onType: (type: ChartType) => void;
   onTitle: (title: string) => void;
   onRange: (range: string) => void;
+  onShowValues: (value: boolean) => void;
   onUseSelection: () => void;
   onInsert: () => void;
   onClose: () => void;
@@ -84,9 +86,11 @@ export function ChartStudio({
   range,
   data,
   error,
+  showValues,
   onType,
   onTitle,
   onRange,
+  onShowValues,
   onUseSelection,
   onInsert,
   onClose,
@@ -140,8 +144,17 @@ export function ChartStudio({
         <input value={title} onChange={(event) => onTitle(event.target.value)} maxLength={60} />
       </label>
 
+      <label className="cs-check">
+        <input
+          type="checkbox"
+          checked={showValues}
+          onChange={(event) => onShowValues(event.target.checked)}
+        />
+        <span>显示数值</span>
+      </label>
+
       <div className="cs-preview">
-        <ChartSvg type={type} data={data} />
+        <ChartSvg type={type} data={data} showValues={showValues} />
       </div>
       {error ? <div className="cs-error">{error}</div> : null}
 
@@ -167,9 +180,10 @@ type CardProps = {
   data: ChartData;
   onMove: (id: string, x: number, y: number) => void;
   onDelete: (id: string) => void;
+  onToggleValues: (id: string) => void;
 };
 
-export function ChartCard({ chart, data, onMove, onDelete }: CardProps) {
+export function ChartCard({ chart, data, onMove, onDelete, onToggleValues }: CardProps) {
   const drag = useRef<{ pointerId: number; startX: number; startY: number; originX: number; originY: number } | null>(null);
 
   return (
@@ -216,6 +230,14 @@ export function ChartCard({ chart, data, onMove, onDelete }: CardProps) {
         <div className="chart-card-actions">
           <span className="chart-range">{chart.range}</span>
           <button
+            className={`chart-values${chart.showValues ? " active" : ""}`}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => onToggleValues(chart.id)}
+            title={chart.showValues ? "隐藏数值标签" : "显示数值标签"}
+          >
+            数值
+          </button>
+          <button
             className="chart-close"
             onPointerDown={(event) => event.stopPropagation()}
             onClick={() => onDelete(chart.id)}
@@ -226,7 +248,7 @@ export function ChartCard({ chart, data, onMove, onDelete }: CardProps) {
         </div>
       </div>
       <div className="chart-card-body">
-        <ChartSvg type={chart.type} data={data} />
+        <ChartSvg type={chart.type} data={data} showValues={Boolean(chart.showValues)} />
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import { CHART_COLORS } from "../lib/charts";
 type Props = {
   type: ChartType;
   data: ChartData;
+  showValues?: boolean;
 };
 
 const W = 400;
@@ -89,7 +90,7 @@ function Legend({ data }: { data: ChartData }) {
   );
 }
 
-export function ChartSvg({ type, data }: Props) {
+export function ChartSvg({ type, data, showValues = false }: Props) {
   if (!data.labels.length || !data.series.length) {
     return (
       <div className="chart-empty">
@@ -99,8 +100,8 @@ export function ChartSvg({ type, data }: Props) {
     );
   }
 
-  if (type === "pie") return <PieChart data={data} />;
-  if (type === "bar") return <BarChart data={data} />;
+  if (type === "pie") return <PieChart data={data} showValues={showValues} />;
+  if (type === "bar") return <BarChart data={data} showValues={showValues} />;
 
   const rawMax = Math.max(
     0,
@@ -138,16 +139,28 @@ export function ChartSvg({ type, data }: Props) {
                 barWidth * seriesIndex;
               const h = Math.max(0, (value / max) * PLOT_H);
               return (
-                <rect
-                  key={`${series.name}-${index}`}
-                  x={x}
-                  y={baseline - h}
-                  width={barWidth}
-                  height={h}
-                  rx={2}
-                  fill={CHART_COLORS[seriesIndex % CHART_COLORS.length]}
-                  fillOpacity={0.92}
-                />
+                <g key={`${series.name}-${index}`}>
+                  <rect
+                    x={x}
+                    y={baseline - h}
+                    width={barWidth}
+                    height={h}
+                    rx={2}
+                    fill={CHART_COLORS[seriesIndex % CHART_COLORS.length]}
+                    fillOpacity={0.92}
+                  />
+                  {showValues && h > 12 ? (
+                    <text
+                      x={x + barWidth / 2}
+                      y={baseline - h - 3}
+                      textAnchor="middle"
+                      fontSize={7.5}
+                      fill="#41604f"
+                    >
+                      {compact(value)}
+                    </text>
+                  ) : null}
+                </g>
               );
             }),
           )
@@ -172,15 +185,27 @@ export function ChartSvg({ type, data }: Props) {
                   strokeLinejoin="round"
                 />
                 {series.values.map((value, index) => (
-                  <circle
-                    key={index}
-                    cx={LEFT + groupWidth * (index + 0.5)}
-                    cy={baseline - (value / max) * PLOT_H}
-                    r={2.4}
-                    fill="#fff"
-                    stroke={CHART_COLORS[colorIndex]}
-                    strokeWidth={1.4}
-                  />
+                  <g key={index}>
+                    <circle
+                      cx={LEFT + groupWidth * (index + 0.5)}
+                      cy={baseline - (value / max) * PLOT_H}
+                      r={2.4}
+                      fill="#fff"
+                      stroke={CHART_COLORS[colorIndex]}
+                      strokeWidth={1.4}
+                    />
+                    {showValues ? (
+                      <text
+                        x={LEFT + groupWidth * (index + 0.5)}
+                        y={baseline - (value / max) * PLOT_H - 5}
+                        textAnchor="middle"
+                        fontSize={7.5}
+                        fill="#41604f"
+                      >
+                        {compact(value)}
+                      </text>
+                    ) : null}
+                  </g>
                 ))}
               </g>
             );
@@ -199,6 +224,20 @@ export function ChartSvg({ type, data }: Props) {
               <g key={series.name}>
                 <polygon points={area} fill={color} fillOpacity={seriesIndex === 0 ? 0.35 : 0.16} />
                 <polyline points={line.join(" ")} fill="none" stroke={color} strokeWidth={2} />
+                {showValues
+                  ? series.values.map((value, index) => (
+                      <text
+                        key={`v-${index}`}
+                        x={LEFT + groupWidth * (index + 0.5)}
+                        y={baseline - (value / max) * PLOT_H - 5}
+                        textAnchor="middle"
+                        fontSize={7.5}
+                        fill="#41604f"
+                      >
+                        {compact(value)}
+                      </text>
+                    ))
+                  : null}
               </g>
             );
           })
@@ -209,7 +248,7 @@ export function ChartSvg({ type, data }: Props) {
   );
 }
 
-function BarChart({ data }: { data: ChartData }) {
+function BarChart({ data, showValues }: { data: ChartData; showValues: boolean }) {
   const rawMax = Math.max(0, ...data.series.flatMap((series) => series.values.map((value) => Math.abs(value))));
   const max = niceMax(rawMax);
   const left = 96;
@@ -256,16 +295,22 @@ function BarChart({ data }: { data: ChartData }) {
             barH * seriesIndex;
           const w = Math.max(0, (Math.abs(value) / max) * plotW);
           return (
-            <rect
-              key={`${series.name}-${index}`}
-              x={left}
-              y={y}
-              width={w}
-              height={barH}
-              rx={2}
-              fill={CHART_COLORS[seriesIndex % CHART_COLORS.length]}
-              fillOpacity={0.9}
-            />
+            <g key={`${series.name}-${index}`}>
+              <rect
+                x={left}
+                y={y}
+                width={w}
+                height={barH}
+                rx={2}
+                fill={CHART_COLORS[seriesIndex % CHART_COLORS.length]}
+                fillOpacity={0.9}
+              />
+              {showValues ? (
+                <text x={left + w + 4} y={y + barH - 2} fontSize={7.5} fill="#41604f">
+                  {compact(value)}
+                </text>
+              ) : null}
+            </g>
           );
         }),
       )}
@@ -289,7 +334,7 @@ function BarChart({ data }: { data: ChartData }) {
   );
 }
 
-function PieChart({ data }: { data: ChartData }) {
+function PieChart({ data, showValues }: { data: ChartData; showValues: boolean }) {
   const values = data.series[0]?.values ?? [];
   let items = data.labels.map((label, index) => ({ label, value: Math.max(0, values[index] ?? 0) }));
   if (items.length > 6) {
@@ -321,15 +366,30 @@ function PieChart({ data }: { data: ChartData }) {
       sweep >= Math.PI * 2 - 0.0001
         ? `M ${cx} ${cy - radius} A ${radius} ${radius} 0 1 1 ${cx - 0.01} ${cy - radius} Z`
         : `M ${cx} ${cy} L ${x1} ${y1} A ${radius} ${radius} 0 ${large} 1 ${x2} ${y2} Z`;
+    const mid = (start + end) / 2;
+    const percent = Math.round((item.value / total) * 100);
     return (
-      <path
-        key={`${item.label}-${index}`}
-        d={path}
-        fill={CHART_COLORS[index % CHART_COLORS.length]}
-        fillOpacity={0.92}
-        stroke="#fff"
-        strokeWidth={1.5}
-      />
+      <g key={`${item.label}-${index}`}>
+        <path
+          d={path}
+          fill={CHART_COLORS[index % CHART_COLORS.length]}
+          fillOpacity={0.92}
+          stroke="#fff"
+          strokeWidth={1.5}
+        />
+        {showValues && percent >= 6 ? (
+          <text
+            x={cx + radius * 0.62 * Math.cos(mid)}
+            y={cy + radius * 0.62 * Math.sin(mid) + 3}
+            textAnchor="middle"
+            fontSize={9}
+            fontWeight={600}
+            fill="#ffffff"
+          >
+            {percent}%
+          </text>
+        ) : null}
+      </g>
     );
   });
 

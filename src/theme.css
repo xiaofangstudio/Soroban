@@ -1409,6 +1409,45 @@ input:focus-visible {
   color: #c2413a;
 }
 
+.chart-values {
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid #d9e6df;
+  border-radius: 4px;
+  background: #fff;
+  color: #4f6a5c;
+  font-size: 9px;
+  line-height: 16px;
+}
+
+.chart-values:hover {
+  background: #eef7f2;
+}
+
+.chart-values.active {
+  border-color: #0e9f6e;
+  background: #e5f5ed;
+  color: #0b6f4c;
+  font-weight: 600;
+}
+
+.cs-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 0;
+  font-size: 11px;
+  color: #40584c;
+  cursor: pointer;
+}
+
+.cs-check input {
+  width: 13px;
+  height: 13px;
+  accent-color: #0e9f6e;
+  margin: 0;
+}
+
 .chart-card-body {
   flex: 1;
   min-height: 0;
@@ -4450,3 +4489,15 @@ input:focus-visible {
   opacity: 0.45;
   cursor: default;
 }
+
+/* RIBBON-FIT: 功能区换行，不让按钮被裁在边缘 */
+.sheet-ribbon { flex: 0 0 auto; min-height: 74px; max-height: 176px; overflow-y: auto; overflow-x: hidden; flex-wrap: wrap; }
+.sheet-ribbon .fmt-toolbar, .sheet-ribbon .data-toolbar { flex-wrap: wrap; height: auto; min-height: 64px; }
+.sheet-ribbon.is-format .fmt-toolbar { height: auto; min-height: 64px; }
+.sheet-ribbon.is-format .fmt-toolbar .fmt-group { height: auto !important; }
+
+/* RIBBON-FIT v2: 功能区按内容增高，按钮不被裁 */
+.sheet-ribbon { display: flex; flex-wrap: wrap; align-content: flex-start; height: auto; max-height: none; overflow: visible; }
+
+.sheet-ribbon { row-gap: 6px; }
+.sheet-ribbon .fmt-group::after, .sheet-ribbon .rb-group::after { bottom: 0; }
