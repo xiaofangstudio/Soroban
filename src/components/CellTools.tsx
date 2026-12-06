@@ -1,3 +1,7 @@
+import { useState } from "react";
+
+export type BorderStyleKey = "thin" | "medium" | "thick" | "double";
+
 export type BorderTarget =
   | "outside"
   | "all"
@@ -23,7 +27,7 @@ export type RowColAction =
 
 export type CellToolAction =
   | { type: "merge"; mode: "center" | "plain" | "unmerge" }
-  | { type: "border"; value: BorderTarget }
+  | { type: "border"; value: BorderTarget; style?: BorderStyleKey }
   | { type: "wrap"; value: boolean }
   | { type: "vertical"; value: "top" | "middle" | "bottom" }
   | { type: "rowcol"; value: RowColAction };
@@ -70,6 +74,7 @@ const COL_ACTIONS: { value: RowColAction; label: string }[] = [
 ];
 
 export function CellTools({ state, rangeA1, onAction, onClose }: Props) {
+  const [style, setStyle] = useState<BorderStyleKey>("thin");
   return (
     <div className="cell-tools" role="dialog" aria-label="单元格工具">
       <div className="ct-head">
@@ -123,13 +128,30 @@ export function CellTools({ state, rangeA1, onAction, onClose }: Props) {
 
       <section className="ct-section">
         <div className="ct-label">边框</div>
+        <div className="ct-row ct-border-styles">
+          {([
+            ["thin", "细线"],
+            ["medium", "中线"],
+            ["thick", "粗线"],
+            ["double", "双线"],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              className={`ct-action${style === key ? " active" : ""}`}
+              onClick={() => setStyle(key)}
+              title={`线型：${label}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div className="ct-grid">
           {BORDERS.map((item) => (
             <button
               key={item.value}
               className={`ct-border ${item.value}`}
-              onClick={() => onAction({ type: "border", value: item.value })}
-              title={`边框：${item.label}`}
+              onClick={() => onAction({ type: "border", value: item.value, style })}
+              title={`边框：${item.label}（${style === "thin" ? "细线" : style === "medium" ? "中线" : style === "thick" ? "粗线" : "双线"}）`}
             >
               <span className="ct-border-glyph" />
               {item.label}

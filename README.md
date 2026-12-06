@@ -1030,5 +1030,12 @@ release 构建：`npm run tauri build`，release profile 1m 07s，NSIS 4.12 MiB�
 
 *小方工作室 · Soroban 1.5.0 · 页面布局与打印 ｜ 2026-12-04*
 
+## 功能补全：边框线型与八向边框（2026-12-06）
+
+- 补齐 19.4 遗留的边框线型：单元格工具新增「细线 / 中线 / 粗线 / 双线」四个线型按钮，点击任一方向按钮即按当前线型写入 `setBorder`；格式工具栏边框弹层同样可按线型应用「全部边框」。
+- 同时修正旧实现只认 `all / none` 的问题：`outside / all / horizontal / vertical / top / bottom / left / right / none` 九个方向全部落到 Univer 对应的 `BorderType`，不再一律当成清除。
+- 验收：`npx tsc --noEmit` 通过；CDP 截图 `Review-suite/Soroban-border.png` 中四个线型与九个方向按钮完整、面板无溢出。
+- 重建产物：`Soroban_1.7.0.exe`（SHA-256 `E8A71AEB24E2A92B7FFBC531F3DF771BEC281565E7C44FCE213105FC90ED9D34`）、`Soroban_1.7.0_x64-setup.exe`（`6DBB527E65B70753CE85C15B4A4CA552D8EBF9B4646BD664BC95BC0E3426FB45`）。
+
 
 

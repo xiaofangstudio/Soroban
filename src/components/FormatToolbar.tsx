@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { BorderStyleKey, BorderTarget } from "./CellTools";
 
 export type FormatState = {
   bold: boolean;
@@ -21,7 +22,7 @@ export type FormatCommand =
   | { type: "fontColor"; value: string | null }
   | { type: "fill"; value: string | null }
   | { type: "align"; value: "left" | "center" | "right" }
-  | { type: "border"; value: "all" | "none" }
+  | { type: "border"; value: BorderTarget; style?: BorderStyleKey }
   | { type: "numberFormat"; value: string };
 
 export type BrushMode = "off" | "single" | "locked";
@@ -144,6 +145,7 @@ function CfIcon() {
 export function FormatToolbar({ state, onFormat, onConditional, onOpenChart, brushMode, onBrushArm, onBrushCancel, stylesOpen, onOpenStyles }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<"font" | "fill" | "cf" | "border" | null>(null);
+  const [borderStyle, setBorderStyle] = useState<BorderStyleKey>("thin");
   const [cfFormula, setCfFormula] = useState("=A1>0");
 
   useEffect(() => {
@@ -342,13 +344,29 @@ export function FormatToolbar({ state, onFormat, onConditional, onOpenChart, bru
           </button>
           {menu === "border" ? (
             <div className="fmt-pop border-pop">
+              <div className="border-style-row">
+                {([
+                  ["thin", "细"],
+                  ["medium", "中"],
+                  ["thick", "粗"],
+                  ["double", "双"],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={borderStyle === key ? "active" : ""}
+                    onClick={() => setBorderStyle(key)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <button
                 onClick={() => {
-                  onFormat({ type: "border", value: "all" });
+                  onFormat({ type: "border", value: "all", style: borderStyle });
                   setMenu(null);
                 }}
               >
-                全部细边框
+                全部边框
               </button>
               <button
                 onClick={() => {

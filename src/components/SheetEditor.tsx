@@ -1278,11 +1278,33 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
           case "border": {
             const api = apiRef.current;
             if (!api) break;
-            if (command.value === "all") {
-              range.setBorder(api.Enum.BorderType.ALL, api.Enum.BorderStyleTypes.THIN, "#b9cdc2");
-            } else {
-              range.setBorder(api.Enum.BorderType.NONE, api.Enum.BorderStyleTypes.THIN, "#b9cdc2");
-            }
+            const borderType =
+              command.value === "outside"
+                ? api.Enum.BorderType.OUTSIDE
+                : command.value === "all"
+                  ? api.Enum.BorderType.ALL
+                  : command.value === "horizontal"
+                    ? api.Enum.BorderType.HORIZONTAL
+                    : command.value === "vertical"
+                      ? api.Enum.BorderType.VERTICAL
+                      : command.value === "top"
+                        ? api.Enum.BorderType.TOP
+                        : command.value === "bottom"
+                          ? api.Enum.BorderType.BOTTOM
+                          : command.value === "left"
+                            ? api.Enum.BorderType.LEFT
+                            : command.value === "right"
+                              ? api.Enum.BorderType.RIGHT
+                              : api.Enum.BorderType.NONE;
+            const lineStyle =
+              command.style === "medium"
+                ? api.Enum.BorderStyleTypes.MEDIUM
+                : command.style === "thick"
+                  ? api.Enum.BorderStyleTypes.THICK
+                  : command.style === "double"
+                    ? api.Enum.BorderStyleTypes.DOUBLE
+                    : api.Enum.BorderStyleTypes.THIN;
+            range.setBorder(borderType, lineStyle, "#b9cdc2");
             break;
           }
           case "numberFormat":
@@ -1692,11 +1714,15 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
                           : action.value === "right"
                             ? api.Enum.BorderType.RIGHT
                             : api.Enum.BorderType.NONE;
-          range.setBorder(
-            borderType,
-            action.value === "none" ? api.Enum.BorderStyleTypes.NONE : api.Enum.BorderStyleTypes.THIN,
-            "#8fb3a2",
-          );
+          const lineStyle =
+            action.style === "medium"
+              ? api.Enum.BorderStyleTypes.MEDIUM
+              : action.style === "thick"
+                ? api.Enum.BorderStyleTypes.THICK
+                : action.style === "double"
+                  ? api.Enum.BorderStyleTypes.DOUBLE
+                  : api.Enum.BorderStyleTypes.THIN;
+          range.setBorder(borderType, lineStyle, "#8fb3a2");
         } else if (action.type === "wrap") {
           range.setWrapStrategy(action.value ? WrapStrategy.WRAP : WrapStrategy.OVERFLOW);
           if (action.value) fitWrappedRows(sheet, range);
