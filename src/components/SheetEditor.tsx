@@ -727,6 +727,15 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
   const [loading, setLoading] = useState(true);
   const [loadingText, setLoadingText] = useState("正在准备表格…");
   const [activeAddr, setActiveAddr] = useState("A1");
+  const [selectionStats, setSelectionStats] = useState<{
+    rows: number;
+    columns: number;
+    filled: number;
+    numbers: number;
+    sum: number;
+    average: number | null;
+  } | null>(null);
+  const [statsCopied, setStatsCopied] = useState(false);
   const [cellText, setCellText] = useState("");
   const [formulaEditing, setFormulaEditing] = useState(false);
   const [caret, setCaret] = useState(0);
@@ -1117,10 +1126,51 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       setCellToolState(EMPTY_CELL_TOOLS);
       setDataContext(EMPTY_DATA_CONTEXT);
       setFreezeInfo(null);
+      setSelectionStats(null);
       if (!editing) setCellText("");
       return;
     }
     setActiveAddr(`${columnLetter(cell.startColumn)}${cell.startRow + 1}`);
+    const active = sheet.getSelection()?.getActiveRange();
+    if (active && (active.getHeight() > 1 || active.getWidth() > 1)) {
+      const rows = active.getHeight();
+      const columns = active.getWidth();
+      if (rows * columns <= 20000) {
+        try {
+          const values = active.getValues() as unknown[][];
+          let filled = 0;
+          let numbers = 0;
+          let sum = 0;
+          for (const row of values) {
+            for (const value of row) {
+              if (value === null || value === undefined || String(value).trim() === "") continue;
+              filled += 1;
+              const numeric = typeof value === "number"
+                ? value
+                : Number(String(value).replace(/[,\s]/g, ""));
+              if (Number.isFinite(numeric)) {
+                numbers += 1;
+                sum += numeric;
+              }
+            }
+          }
+          setSelectionStats({
+            rows,
+            columns,
+            filled,
+            numbers,
+            sum,
+            average: numbers > 0 ? sum / numbers : null,
+          });
+        } catch {
+          setSelectionStats(null);
+        }
+      } else {
+        setSelectionStats(null);
+      }
+    } else {
+      setSelectionStats(null);
+    }
     setActiveRow(cell.startRow);
     setActiveColumn(cell.startColumn);
     setCellToolState(readCellToolState(sheet, cell.startRow, cell.startColumn));
@@ -3952,6 +4002,43 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
         <button className="tab-add" onClick={addSheet} title="新建工作表">
           +
         </button>
+        {selectionStats ? (
+          <div className="selection-stats" aria-label="选区统计">
+            <span>选区 {selectionStats.rows}×{selectionStats.columns}</span>
+            <span>非空 {selectionStats.filled}</span>
+            <span>数字 {selectionStats.numbers}</span>
+            {selectionStats.numbers > 0 ? (
+              <>
+                <span>求和 {selectionStats.sum.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}</span>
+                <span>平均 {(selectionStats.average ?? 0).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}</span>
+              </>
+            ) : null}
+            <button
+              className="stats-copy"
+              onClick={async () => {
+                const format = (value: number) => value.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+                const parts = [
+                  `选区 ${selectionStats.rows}×${selectionStats.columns}`,
+                  `非空 ${selectionStats.filled}`,
+                  `数字 ${selectionStats.numbers}`,
+                ];
+                if (selectionStats.numbers > 0) {
+                  parts.push(`求和 ${format(selectionStats.sum)}`, `平均 ${format(selectionStats.average ?? 0)}`);
+                }
+                try {
+                  await navigator.clipboard.writeText(parts.join(" · "));
+                  setStatsCopied(true);
+                  window.setTimeout(() => setStatsCopied(false), 1200);
+                } catch {
+                  setStatsCopied(false);
+                }
+              }}
+              title="复制选区统计"
+            >
+              {statsCopied ? "已复制" : "复制"}
+            </button>
+          </div>
+        ) : null}
       </div>
       {findOpen ? (
         <div className="find-panel" role="dialog" aria-label="查找与替换">
