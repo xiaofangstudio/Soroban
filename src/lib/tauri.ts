@@ -31,3 +31,7 @@ export async function fileSize(path: string): Promise<number> {
     return 0;
   }
 }
+
+export async function copyText(text: string): Promise<void> {
+  await invoke("copy_text", { text });
+}

@@ -65,6 +65,12 @@ fn file_size(path: String) -> Result<u64, String> {
         .map_err(|e| format!("无法读取文件信息：{e}"))
 }
 
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|error| format!("无法访问剪贴板：{error}"))?;
+    clipboard.set_text(text).map_err(|error| format!("写入剪贴板失败：{error}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -73,7 +79,8 @@ pub fn run() {
             read_document,
             write_document,
             file_exists,
-            file_size
+            file_size,
+            copy_text
         ])
         .run(tauri::generate_context!())
         .expect("运行 Soroban 时出错");

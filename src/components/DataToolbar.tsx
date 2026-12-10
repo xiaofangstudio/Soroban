@@ -55,6 +55,7 @@ type Props = {
   onDeleteSheet: () => void;
   onAddSheet: () => void;
   onPivot: () => void;
+  onSplitColumns: (delimiter: string, keepOriginal?: boolean) => void;
 };
 
 const OPERATORS: { value: FilterOperator; label: string }[] = [
@@ -132,9 +133,11 @@ export function DataToolbar({
   onDeleteSheet,
   onAddSheet,
   onPivot,
+  onSplitColumns,
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [menu, setMenu] = useState<"sort" | "filter" | "freeze" | "sheets" | null>(null);
+  const [menu, setMenu] = useState<"sort" | "filter" | "freeze" | "sheets" | "split" | null>(null);
+  const [splitKeep, setSplitKeep] = useState(false);
   const [sortKeys, setSortKeys] = useState<SortKey[]>([{ column: context.currentColumn, direction: "asc" }]);
   const [filterConditions, setFilterConditions] = useState<FilterCondition[]>([
     { column: context.currentColumn, operator: "contains", value: "" },
@@ -511,6 +514,55 @@ export function DataToolbar({
       <button className="data-btn quiet" onClick={onExportCsv} title="把当前工作表导出为 CSV">
         导出 CSV
       </button>
+
+      <div className="data-anchor">
+        <button
+          className={`data-btn${menu === "split" ? " active" : ""}`}
+          onClick={() => setMenu(menu === "split" ? null : "split")}
+          title="把选中的一列按分隔符拆到右侧多列"
+        >
+          分列
+        </button>
+        {menu === "split" ? (
+          <div className="data-pop split-pop">
+            <div className="data-pop-head">
+              文本分列
+              <span className="data-pop-badge">写入右侧列</span>
+            </div>
+            <div className="data-pop-tip">选中一列后按分隔符拆开，原列保留第一段。</div>
+            <label className="split-keep">
+              <input
+                type="checkbox"
+                checked={splitKeep}
+                onChange={(event) => setSplitKeep(event.target.checked)}
+              />
+              <span>保留原列，结果写到右侧（不覆盖原文）</span>
+            </label>
+            <div className="split-grid">
+              {[
+                ["", "自动"],
+                [",", "逗号 ,"],
+                ["，", "中文逗号 ，"],
+                ["\t", "Tab"],
+                [";", "分号 ;"],
+                [" ", "空格"],
+                ["|", "竖线 |"],
+              ].map(([value, label]) => (
+                <button
+                  key={label}
+                  className="split-item"
+                  onClick={() => {
+                    onSplitColumns(value, splitKeep);
+                    setMenu(null);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+      </div>
 
       <div className="data-anchor">
         <button

@@ -113,7 +113,7 @@ export function Welcome({ recent, onNew, onOpen, onOpenRecent, busy }: Props) {
 
       <div className="welcome-foot">
         <span>Soroban · 小方工作室</span>
-        <span>v1.9.0 · Univer 网格内核</span>
+        <span>v1.10.0 · Univer 网格内核</span>
       </div>
     </div>
   );

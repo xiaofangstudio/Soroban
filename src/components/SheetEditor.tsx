@@ -56,7 +56,7 @@ import {
 } from "../lib/annotations";
 import type { CellComment, SheetImage } from "../lib/annotations";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { readFileBytes } from "../lib/tauri";
+import { copyText, readFileBytes } from "../lib/tauri";
 import { ChartCard, ChartStudio } from "./ChartLayer";
 import { CommentPanel, ImageCard } from "./Annotations";
 import { CellTools } from "./CellTools";
@@ -113,6 +113,9 @@ import {
   writeValidationRecords,
 } from "../lib/validationIO";
 import type { SheetValidationRecords } from "../lib/validationIO";
+import { applyConditionalFormats, readConditionalFormats, writeConditionalFormats } from "../lib/condFormatIO";
+import type { CfSpec, CfWorkbookSheet } from "../lib/condFormatIO";
+import { sanitizePackageRelationships } from "../lib/xlsxSanitize";
 import {
   makeDefinedNameId,
   normalizeRef,
@@ -734,8 +737,12 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
     numbers: number;
     sum: number;
     average: number | null;
+    max: number | null;
+    min: number | null;
   } | null>(null);
   const [statsCopied, setStatsCopied] = useState(false);
+  const [selectionMd, setSelectionMd] = useState<string | null>(null);
+  const [mdCopied, setMdCopied] = useState(false);
   const [cellText, setCellText] = useState("");
   const [formulaEditing, setFormulaEditing] = useState(false);
   const [caret, setCaret] = useState(0);
@@ -1138,9 +1145,23 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       if (rows * columns <= 20000) {
         try {
           const values = active.getValues() as unknown[][];
+          const cellTextOf = (value: unknown) =>
+            String(value ?? "")
+              .replace(/\r?\n/g, " ")
+              .replace(/\|/g, "\\|")
+              .trim();
+          const mdRows = values.map((row) => `| ${row.map(cellTextOf).join(" | ")} |`);
+          if (mdRows.length > 0) {
+            const divider = `| ${Array.from({ length: columns }, () => "---").join(" | ")} |`;
+            setSelectionMd([mdRows[0], divider, ...mdRows.slice(1)].join("\n"));
+          } else {
+            setSelectionMd(null);
+          }
           let filled = 0;
           let numbers = 0;
           let sum = 0;
+          let max: number | null = null;
+          let min: number | null = null;
           for (const row of values) {
             for (const value of row) {
               if (value === null || value === undefined || String(value).trim() === "") continue;
@@ -1151,6 +1172,8 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
               if (Number.isFinite(numeric)) {
                 numbers += 1;
                 sum += numeric;
+                max = max === null ? numeric : Math.max(max, numeric);
+                min = min === null ? numeric : Math.min(min, numeric);
               }
             }
           }
@@ -1161,6 +1184,8 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
             numbers,
             sum,
             average: numbers > 0 ? sum / numbers : null,
+            max,
+            min,
           });
         } catch {
           setSelectionStats(null);
@@ -1238,6 +1263,94 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       return false;
     }
   }, [selectedDataRange]);
+
+  const splitColumns = useCallback(
+    (delimiter: string, keepOriginal = false) => {
+      const sheet = apiRef.current?.getActiveWorkbook()?.getActiveSheet();
+      if (!sheet) {
+        callbacksRef.current.onError("表格尚未准备好。");
+        return false;
+      }
+      const range = selectedDataRange();
+      if (!range) {
+        callbacksRef.current.onError("请先选中要分列的那一列。");
+        return false;
+      }
+      let values: unknown[][] = [];
+      try {
+        values = range.getValues() as unknown[][];
+      } catch (reason) {
+        callbacksRef.current.onError(String(reason));
+        return false;
+      }
+      if (!values.length) {
+        callbacksRef.current.onError("选区里没有内容。");
+        return false;
+      }
+      if (values[0].length > 1) {
+        callbacksRef.current.onError("分列按单列处理，请只选一列。");
+        return false;
+      }
+      const candidates = [",", "，", "\t", ";", "；", "|", " "];
+      let delim = delimiter;
+      if (!delim) {
+        const score = new Map<string, number>(candidates.map((item) => [item, 0]));
+        for (const row of values) {
+          const text = String(row[0] ?? "");
+          if (!text) continue;
+          for (const item of candidates) {
+            score.set(item, (score.get(item) ?? 0) + text.split(item).length - 1);
+          }
+        }
+        const punctuation = candidates.filter((item) => item !== " ");
+        const bestPunct = punctuation.reduce(
+          (best, item) => ((score.get(item) ?? 0) > (score.get(best) ?? 0) ? item : best),
+          punctuation[0],
+        );
+        const punctHits = score.get(bestPunct) ?? 0;
+        const spaceHits = score.get(" ") ?? 0;
+        delim = punctHits > 0 ? bestPunct : spaceHits > 0 ? " " : "";
+      }
+      if (!delim) {
+        callbacksRef.current.onError("没认出分隔符，请在「分列」里手动选一个。");
+        return false;
+      }
+      const matrix = values.map((row) => String(row[0] ?? "").split(delim).map((part) => part.trim()));
+      while (matrix.length > 0 && matrix[matrix.length - 1].every((part) => part === "")) {
+        matrix.pop();
+      }
+      if (!matrix.length) {
+        callbacksRef.current.onError("选区里没有可拆的内容。");
+        return false;
+      }
+      const columns = Math.min(12, Math.max(...matrix.map((row) => row.length)));
+      if (columns < 2) {
+        callbacksRef.current.onError(`这一列里没有找到「${delim}」，没有可拆的内容。`);
+        return false;
+      }
+      const padded = matrix.map((row) => {
+        const out = row.slice(0, columns);
+        while (out.length < columns) out.push("");
+        return out;
+      });
+      const startRow = range.getRow();
+      const startColumn = range.getColumn() + (keepOriginal ? 1 : 0);
+      try {
+        sheet.getRange(startRow, startColumn, padded.length, columns).setValues(padded as unknown as object[][]);
+      } catch (reason) {
+        callbacksRef.current.onError(String(reason));
+        return false;
+      }
+      callbacksRef.current.onDirty();
+      const label = delim === "\t" ? "Tab" : delim === " " ? "空格" : `「${delim}」`;
+      callbacksRef.current.onInfo(
+        `已按${label}分列：${padded.length} 行 × ${columns} 列${keepOriginal ? "（原列保留）" : ""}`,
+      );
+      refreshDataContext();
+      return true;
+    },
+    [refreshDataContext, selectedDataRange],
+  );
 
   const applyPivot = useCallback(
     (spec: PivotSpec): string | null => {
@@ -2927,6 +3040,15 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
         const records = collectValidationRecords(book);
         let out = records.length > 0 ? await writeValidationRecords(buffer, records) : buffer;
         out = definedNames.length > 0 ? await writeDefinedNames(out, definedNames) : out;
+        // 条件格式不能只躺在 sidecar 里，必须写成 Excel 原生规则，否则别人打开 xlsx 看不到
+        const cfSheets = book.getSheets().map((sheet) => ({
+          sheetName: sheet.getSheetName(),
+          rules: sheet.getConditionalFormattingRules() as unknown as CfWorkbookSheet["rules"],
+        }));
+        out = await writeConditionalFormats(out, cfSheets);
+        // 桥接库会留下指向不存在部件的关系项（如 WPS 的 cellimages.xml），
+        // Excel 碰到会直接拒绝打开，这里统一清掉悬空关系
+        out = await sanitizePackageRelationships(out);
         return out;
       },
       workbookMeta: () => {
@@ -3215,12 +3337,18 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       let snapshot: IWorkbookData | undefined;
       let validationRecords: SheetValidationRecords[] = [];
       let definedNameRecords: DefinedNameEntry[] = [];
+      let cfSpecs: CfSpec[] = [];
       if (bytes) {
         snapshot = await xlsxToSnapshot(bytes, name);
         try {
           validationRecords = await readValidationRecords(bytes);
         } catch {
           validationRecords = [];
+        }
+        try {
+          cfSpecs = await readConditionalFormats(bytes);
+        } catch {
+          cfSpecs = [];
         }
         try {
           definedNameRecords = await readDefinedNames(bytes);
@@ -3310,6 +3438,14 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
         const sheet = book.getSheetByName(group.sheetName);
         if (!sheet || sheet.getConditionalFormattingRules().length > 0) continue;
         for (const rule of group.rules) sheet.addConditionalFormattingRule(rule);
+      }
+      // xlsx 自带的条件格式（色阶 / 数据条 / 图标集 / 数值与公式规则）在桥接层会丢，这里按原生 XML 补回
+      if (cfSpecs.length > 0) {
+        try {
+          applyConditionalFormats(book, cfSpecs);
+        } catch (err) {
+          callbacksRef.current.onError(err instanceof Error ? err.message : String(err));
+        }
       }
       selectionListener = book.onSelectionChange(() => {
         syncActiveCell();
@@ -3533,6 +3669,7 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
             onDeleteSheet={deleteSheet}
             onAddSheet={addSheet}
             onPivot={openPivot}
+            onSplitColumns={splitColumns}
           />
         ) : null}
         {ribbonTab === "页面布局" ? (
@@ -4011,6 +4148,12 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
               <>
                 <span>求和 {selectionStats.sum.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}</span>
                 <span>平均 {(selectionStats.average ?? 0).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}</span>
+                {selectionStats.max !== null ? (
+                  <span>最大 {selectionStats.max.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}</span>
+                ) : null}
+                {selectionStats.min !== null ? (
+                  <span>最小 {selectionStats.min.toLocaleString("zh-CN", { maximumFractionDigits: 2 })}</span>
+                ) : null}
               </>
             ) : null}
             <button
@@ -4024,9 +4167,12 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
                 ];
                 if (selectionStats.numbers > 0) {
                   parts.push(`求和 ${format(selectionStats.sum)}`, `平均 ${format(selectionStats.average ?? 0)}`);
+                  if (selectionStats.max !== null && selectionStats.min !== null) {
+                    parts.push(`最大 ${format(selectionStats.max)}`, `最小 ${format(selectionStats.min)}`);
+                  }
                 }
                 try {
-                  await navigator.clipboard.writeText(parts.join(" · "));
+                  await copyText(parts.join(" · "));
                   setStatsCopied(true);
                   window.setTimeout(() => setStatsCopied(false), 1200);
                 } catch {
@@ -4037,6 +4183,23 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
             >
               {statsCopied ? "已复制" : "复制"}
             </button>
+            {selectionMd ? (
+              <button
+                className="stats-copy"
+                onClick={async () => {
+                  try {
+                    await copyText(selectionMd);
+                    setMdCopied(true);
+                    window.setTimeout(() => setMdCopied(false), 1200);
+                  } catch {
+                    setMdCopied(false);
+                  }
+                }}
+                title="按 Markdown 表格复制当前选区，首行当表头"
+              >
+                {mdCopied ? "已复制表格" : "复制表格"}
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>

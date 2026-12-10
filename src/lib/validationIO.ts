@@ -76,7 +76,7 @@ function rangeRefFromFormula(formula: string | undefined): string {
   return (formula ?? "").trim().replace(/^=/, "").replaceAll("$", "");
 }
 
-function workbookSheetPaths(workbookXml: string, relsXml: string): Map<string, string> {
+export function workbookSheetPaths(workbookXml: string, relsXml: string): Map<string, string> {
   const paths = new Map<string, string>();
   const relMap = new Map<string, string>();
   for (const rel of relsXml.matchAll(/<Relationship[^>]*\/>/g)) {

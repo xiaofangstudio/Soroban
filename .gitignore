@@ -23,3 +23,4 @@ tmp-*.json
 EBWebView/
 review-*/webview-*/
 src/lib/_wb_entry.ts
+tauri.nobuild.json

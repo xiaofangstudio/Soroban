@@ -27,8 +27,13 @@ export type WorkbookMeta = {
 
 const PROPERTY_NAME = "SorobanData";
 const CUSTOM_PART = "docProps/custom.xml";
-const CUSTOM_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.custom-properties+xml";
-const CUSTOM_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties";
+/**
+ * 元数据真正的落脚点。以前塞在 docProps/custom.xml 的自定义属性里，
+ * 但 Excel 对自定义属性值有 255 字符硬上限，超了就直接判定文件损坏拒绝打开。
+ * 改成独立的 xl/soroban.xml 部件，不再受长度限制。
+ */
+const META_PART = "xl/soroban.xml";
+const META_NS = "https://papyra.app/soroban/1";
 
 function escapeXml(text: string): string {
   return text
@@ -87,9 +92,20 @@ function normalizeMeta(input: unknown): WorkbookMeta | null {
 export async function readWorkbookMeta(bytes: Uint8Array): Promise<WorkbookMeta | null> {
   try {
     const zip = await JSZip.loadAsync(bytes);
-    const part = zip.file(CUSTOM_PART);
-    if (!part) return null;
-    const xml = await part.async("string");
+    const part = zip.file(META_PART);
+    if (part) {
+      const xml = await part.async("string");
+      const body = /<sorobanMeta\b[^>]*>([\s\S]*?)<\/sorobanMeta>/.exec(xml)?.[1];
+      if (body) {
+        const json = decodeBase64(unescapeXml(body.trim()));
+        const meta = normalizeMeta(JSON.parse(json));
+        if (meta) return meta;
+      }
+    }
+    // 兼容旧文件：早期版本把 base64 塞在自定义属性里
+    const legacy = zip.file(CUSTOM_PART);
+    if (!legacy) return null;
+    const xml = await legacy.async("string");
     const property = xml.match(
       new RegExp(`<Property\\b(?=[^>]*\\bname="${PROPERTY_NAME}")[^>]*>([\\s\\S]*?)</Property>`),
     );
@@ -103,37 +119,12 @@ export async function readWorkbookMeta(bytes: Uint8Array): Promise<WorkbookMeta 
   }
 }
 
-function mergePriorProperties(base: string, prior: string): string {
-  let next = base;
-  const names = [...next.matchAll(/<Property\b[^>]*\bname="([^"]+)"/g)].map((match) => match[1]);
-  const pids = [...next.matchAll(/\bpid="(\d+)"/g)].map((match) => Number(match[1]));
-  for (const match of prior.matchAll(/<Property\b[\s\S]*?<\/Property>/g)) {
-    const block = match[0];
-    const name = block.match(/\bname="([^"]+)"/)?.[1];
-    if (!name || name === PROPERTY_NAME || names.includes(name)) continue;
-    const pid = Math.max(1, ...pids) + 1;
-    next = next.replace(/<\/Properties>\s*$/, `${block.replace(/\bpid="\d+"/, `pid="${pid}"`)}</Properties>`);
-    names.push(name);
-    pids.push(pid);
-  }
-  return next;
-}
-
-function upsertProperty(xml: string, encoded: string): string {
-    let next = xml;
-    if (!next.includes("xmlns:vt=")) {
-      next = next.replace(/<Properties\b([^>]*)>/, '<Properties$1 xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">');
-    }
-    const existing = new RegExp(
-      `<Property\\b(?=[^>]*\\bname="${PROPERTY_NAME}")[^>]*>[\\s\\S]*?</Property>`,
-    );
-    const usedPids = [...next.matchAll(/\bpid="(\d+)"/g)].map((match) => Number(match[1]));
-    const pid = Math.max(1, ...usedPids) + 1;
-    const propertyXml = `<Property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="${pid}" name="${PROPERTY_NAME}"><vt:lpwstr>${escapeXml(
-      encoded,
-    )}</vt:lpwstr></Property>`;
-    if (existing.test(next)) return next.replace(existing, propertyXml);
-    return next.replace(/<\/Properties>\s*$/, `${propertyXml}</Properties>`);
+/** 把旧的 SorobanData 自定义属性从 docProps/custom.xml 里摘掉，空壳部件一并清掉 */
+function stripLegacyProperty(xml: string): string {
+  return xml.replace(
+    new RegExp(`<Property\\b(?=[^>]*\\bname="${PROPERTY_NAME}")[^>]*>[\\s\\S]*?</Property>`, "g"),
+    "",
+  );
 }
 
 export async function embedWorkbookMeta(
@@ -146,42 +137,43 @@ export async function embedWorkbookMeta(
     const json = JSON.stringify(meta);
     const encoded = encodeBase64(json);
 
-    let previousXml = "";
-    if (previousBytes) {
-      const previousZip = await JSZip.loadAsync(previousBytes);
-      const previousPart = previousZip.file(CUSTOM_PART);
-      if (previousPart) previousXml = await previousPart.async("string");
-    }
+    zip.file(
+      META_PART,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<sorobanMeta xmlns="${META_NS}" version="1">${escapeXml(
+        encoded,
+      )}</sorobanMeta>`,
+    );
 
-    const existing = zip.file(CUSTOM_PART);
-    const baseXml = existing
-      ? await existing.async("string")
-      : previousXml ||
-        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"></Properties>';
-    const merged = previousXml ? mergePriorProperties(baseXml, previousXml) : baseXml;
-    zip.file(CUSTOM_PART, upsertProperty(merged, encoded));
-
-    const types = zip.file("[Content_Types].xml");
-    if (types) {
-      let xml = await types.async("string");
-      if (!xml.includes(`PartName="/${CUSTOM_PART}"`)) {
-        xml = xml.replace(
-          /<\/Types>\s*$/,
-          `<Override PartName="/${CUSTOM_PART}" ContentType="${CUSTOM_CONTENT_TYPE}"/></Types>`,
-        );
-        zip.file("[Content_Types].xml", xml);
-      }
-    }
-
-    const rels = zip.file("_rels/.rels");
-    if (rels) {
-      let xml = await rels.async("string");
-      if (!xml.includes(CUSTOM_REL_TYPE)) {
-        xml = xml.replace(
-          /<\/Relationships>\s*$/,
-          `<Relationship Id="rIdSorobanCustomProps" Type="${CUSTOM_REL_TYPE}" Target="${CUSTOM_PART}"/></Relationships>`,
-        );
-        zip.file("_rels/.rels", xml);
+    // 旧版本留下的超大自定义属性会让 Excel 直接判定文件损坏，顺手清掉
+    const custom = zip.file(CUSTOM_PART);
+    if (custom) {
+      const xml = await custom.async("string");
+      if (xml.includes(`name="${PROPERTY_NAME}"`)) {
+        const stripped = stripLegacyProperty(xml);
+        const remaining = [...stripped.matchAll(/<Property\b/g)].length;
+        if (remaining === 0) {
+          zip.remove(CUSTOM_PART);
+          const types = zip.file("[Content_Types].xml");
+          if (types) {
+            let typeXml = await types.async("string");
+            typeXml = typeXml.replace(
+              new RegExp(`<Override\\b[^>]*PartName="/${CUSTOM_PART}"[^>]*/>`, "g"),
+              "",
+            );
+            zip.file("[Content_Types].xml", typeXml);
+          }
+          const rels = zip.file("_rels/.rels");
+          if (rels) {
+            let relXml = await rels.async("string");
+            relXml = relXml.replace(
+              new RegExp(`<Relationship\\b[^>]*Target="[^"]*${CUSTOM_PART}"[^>]*/>`, "g"),
+              "",
+            );
+            zip.file("_rels/.rels", relXml);
+          }
+        } else {
+          zip.file(CUSTOM_PART, stripped);
+        }
       }
     }
 

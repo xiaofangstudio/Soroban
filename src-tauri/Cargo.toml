@@ -1,6 +1,6 @@
 [package]
 name = "soroban"
-version = "1.9.0"
+version = "1.14.2"
 description = "Soroban - 小方工作室表格工作台"
 authors = ["小方工作室"]
 edition = "2021"
@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+arboard = "3"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
@@ -27,5 +28,8 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+
+
 
 
