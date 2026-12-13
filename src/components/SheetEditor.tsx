@@ -59,6 +59,11 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyText, readFileBytes } from "../lib/tauri";
 import { ChartCard, ChartStudio } from "./ChartLayer";
 import { CommentPanel, ImageCard } from "./Annotations";
+import { NativeDrawings } from "./NativeDrawings";
+import { EMPTY_OVERLAY, parseNativeOverlay } from "../lib/nativeView";
+import type { NativeOverlay, SkeletonLike } from "../lib/nativeView";
+import { getNativeExtras } from "../lib/nativeExtras";
+import { SheetSkeletonService } from "@univerjs/sheets";
 import { CellTools } from "./CellTools";
 import type { CellToolAction, CellToolState } from "./CellTools";
 import { ValidationPanel } from "./ValidationPanel";
@@ -302,6 +307,7 @@ export type EditorHandle = {
   addImage: (dataUrl: string, name: string) => boolean;
   commentCount: () => number;
   imageCount: () => number;
+  nativeCounts: () => { images: number; charts: number; comments: number; visibleAnchors: number };
   printInfo: () => {
     open: boolean;
     settings: PrintSettings;
@@ -781,6 +787,8 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
   const [charts, setCharts] = useState<ChartSpec[]>([]);
   const [comments, setComments] = useState<CellComment[]>([]);
   const [images, setImages] = useState<SheetImage[]>([]);
+  const [nativeOverlay, setNativeOverlay] = useState<NativeOverlay>(EMPTY_OVERLAY);
+  const [nativeTick, setNativeTick] = useState(0);
   const [namedStyles, setNamedStyles] = useState<NamedCellStyle[]>([]);
   const [styleLibraryOpen, setStyleLibraryOpen] = useState(false);
   const [definedNames, setDefinedNames] = useState<DefinedNameEntry[]>([]);
@@ -2259,6 +2267,66 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
     [activeSheetName, images],
   );
 
+  /** 原生 drawing（图片/图表）与批注：打开时从原始包里解析，界面上只读叠加，不进模型。 */
+  useEffect(() => {
+    try {
+      setNativeOverlay(parseNativeOverlay(getNativeExtras(docPath, name)));
+    } catch {
+      setNativeOverlay(EMPTY_OVERLAY);
+    }
+  }, [docKey, docPath, name]);
+
+  const nativeTotal = nativeOverlay.imageCount + nativeOverlay.chartCount + nativeOverlay.commentCount;
+  const nativeSheet = nativeOverlay.bySheet[activeSheetName] ?? null;
+
+  const nativeSkeleton = useMemo<SkeletonLike | null>(() => {
+    const api = apiRef.current;
+    if (!api) return null;
+    try {
+      const book = api.getActiveWorkbook();
+      const sheet = book?.getActiveSheet();
+      if (!book || !sheet) return null;
+      const service = sheet.getInject().get(SheetSkeletonService) as {
+        getSkeleton: (unitId: string, subUnitId: string) => SkeletonLike | null;
+      };
+      return service?.getSkeleton(book.getId(), sheet.getSheetId()) ?? null;
+    } catch {
+      return null;
+    }
+  }, [nativeTick, activeTab, loading, nativeOverlay]);
+
+  useEffect(() => {
+    if (nativeTotal === 0) return;
+    const node = gridRef.current;
+    if (!node) return;
+    let frame = 0;
+    let timer = 0;
+    const bump = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setNativeTick((value) => value + 1), 60);
+    };
+    const schedule = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        bump();
+      });
+    };
+    node.addEventListener("wheel", schedule, { passive: true });
+    node.addEventListener("pointerup", schedule);
+    node.addEventListener("keydown", schedule);
+    const observer = new ResizeObserver(schedule);
+    observer.observe(node);
+    return () => {
+      node.removeEventListener("wheel", schedule);
+      node.removeEventListener("pointerup", schedule);
+      node.removeEventListener("keydown", schedule);
+      observer.disconnect();
+      window.clearTimeout(timer);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [nativeTotal]);
+
   const applyFormula = useCallback(
     (item: FormulaInfo, fromLibrary: boolean) => {
       const current = cellText;
@@ -3182,6 +3250,14 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       addImage: (dataUrl: string, imageName: string) => placeImage(dataUrl, imageName),
       commentCount: () => comments.length,
       imageCount: () => images.length,
+      nativeCounts: () => ({
+        images: nativeOverlay.imageCount,
+        charts: nativeOverlay.chartCount,
+        comments: nativeOverlay.commentCount,
+        visibleAnchors:
+          (nativeOverlay.bySheet[activeSheetName]?.anchors.length ?? 0) +
+          (nativeOverlay.bySheet[activeSheetName]?.comments.length ?? 0),
+      }),
       printInfo: () => ({
         open: printOpen,
         settings: printSettings,
@@ -4055,6 +4131,14 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
       <div className="sheet-grid" ref={gridRef}>
         <div className="univer-host sheet-container" ref={hostRef} />
         <div className="chart-layer">
+          {nativeSheet && nativeSheet.anchors.length + nativeSheet.comments.length > 0 ? (
+            <NativeDrawings
+              anchors={nativeSheet.anchors}
+              comments={nativeSheet.comments}
+              skeleton={nativeSkeleton}
+              revision={nativeTick}
+            />
+          ) : null}
           {visibleImages.map((image) => (
             <ImageCard
               key={image.id}

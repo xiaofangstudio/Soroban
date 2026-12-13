@@ -1348,6 +1348,39 @@ input:focus-visible {
   background: #fbf5ee;
 }
 
+/* 原生图片 / 图表 / 批注的只读覆盖层（不进模型，不参与导出） */
+.native-drawings {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.native-drawing {
+  position: absolute;
+}
+
+.native-drawing img {
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  display: block;
+  user-select: none;
+}
+
+.native-chart {
+  border: 1px solid #d8e2dc;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(22, 36, 29, 0.08);
+}
+
+.native-comment {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  pointer-events: auto;
+  opacity: 0.85;
+}
+
 /* 图表浮层 */
 .chart-layer {
   position: absolute;

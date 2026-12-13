@@ -586,6 +586,8 @@ export default function App() {
       addImage: (dataUrl: string, name: string) => editorRef.current?.addImage(dataUrl, name) ?? false,
       commentCount: () => editorRef.current?.commentCount() ?? 0,
       imageCount: () => editorRef.current?.imageCount() ?? 0,
+      nativeCounts: () =>
+        editorRef.current?.nativeCounts() ?? { images: 0, charts: 0, comments: 0, visibleAnchors: 0 },
       listStyles: () => editorRef.current?.listStyles() ?? [],
       setFormat: (command: { type: string; value?: unknown }) => editorRef.current?.applyFormat(command as never),
       saveStyle: (name: string) => editorRef.current?.saveStyle(name) ?? { ok: false, message: "尚未就绪" },
