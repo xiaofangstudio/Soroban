@@ -16,6 +16,7 @@ import {
 } from "./lib/recents";
 import { fileExists, fileSize, readFileBytes, writeFileBytes } from "./lib/tauri";
 import { embedWorkbookMeta, hydrateWorkbookMeta, readWorkbookMeta } from "./lib/workbookMeta";
+import { captureNativeExtras, getNativeExtras, rememberNativeExtras, restoreNativeExtras } from "./lib/nativeExtras";
 import { csvRowsToCellValues, decodeCsvBytes, guessCsvEncoding } from "./lib/data";
 import type { CsvCell, CsvDelimiter, CsvEncoding } from "./lib/data";
 
@@ -170,6 +171,13 @@ export default function App() {
         const bytes = await readFileBytes(path);
         const name = baseName(path);
         const meta = await readWorkbookMeta(bytes);
+        // 原生图表/图片/批注：先留一份原件部件，保存时原样写回，Excel 打开才有
+        const nativeExtras = await captureNativeExtras(bytes);
+        rememberNativeExtras(path, baseName(path), nativeExtras);
+        if (nativeExtras) {
+          const shapes = Object.keys(nativeExtras.parts).filter((item) => /drawing\d+\.xml$/.test(item)).length;
+          if (shapes > 0) notify("这个文件里的原生图表 / 图片 / 批注会在保存时原样写回 xlsx", "ok");
+        }
         if (meta) hydrateWorkbookMeta(path, name, meta);
         setDoc({ key: `open-${Date.now()}`, path, name, bytes, size, csvRows: null });
         setDirty(false);
@@ -332,10 +340,13 @@ export default function App() {
       try {
         const meta = editorRef.current.workbookMeta();
         const buffer = await editorRef.current.saveBuffer();
-        const bytes = await embedWorkbookMeta(buffer, meta, docRef.current?.bytes ?? undefined);
+        let bytes = await embedWorkbookMeta(buffer, meta, docRef.current?.bytes ?? undefined);
+        const nativeExtras = getNativeExtras(docRef.current?.path ?? null, docRef.current?.name ?? baseName(target));
+        if (nativeExtras) bytes = await restoreNativeExtras(bytes, nativeExtras);
         const size = await writeFileBytes(target, bytes);
         const name = baseName(target);
         hydrateWorkbookMeta(target, name, meta);
+        if (nativeExtras) rememberNativeExtras(target, name, nativeExtras);
         const previous = docRef.current;
         if (previous && (previous.path !== target || previous.name !== name)) {
           editorRef.current.copyConditionalTo(target, name);
@@ -392,7 +403,9 @@ export default function App() {
     try {
       const meta = editorRef.current.workbookMeta();
       const buffer = await editorRef.current.saveBuffer();
-      const bytes = await embedWorkbookMeta(buffer, meta, current.bytes ?? undefined);
+      let bytes = await embedWorkbookMeta(buffer, meta, current.bytes ?? undefined);
+      const currentExtras = getNativeExtras(current.path, current.name);
+      if (currentExtras) bytes = await restoreNativeExtras(bytes, currentExtras);
       const size = await writeFileBytes(current.path, bytes);
       hydrateWorkbookMeta(current.path, current.name, meta);
       const sheetCount = editorRef.current.sheetCount() || 1;
