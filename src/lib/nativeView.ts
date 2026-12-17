@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { NativeExtras } from "./nativeExtras";
 
 /**
@@ -44,6 +45,8 @@ export type NativeAnchor = {
   dataUrl?: string;
   name?: string;
   chart?: ParsedChart;
+  /** EMF/WMF 图元文件：浏览器画不出来，需要后端光栅化后再填 dataUrl */
+  metafile?: Uint8Array;
 };
 
 export type NativeCommentCell = {
@@ -227,11 +230,15 @@ function parseDrawing(
       const bytes = parts[rel.target];
       if (!bytes) return;
       const nameMatch = body.match(/<xdr:cNvPr\b[^>]*name="([^"]*)"/);
+      const ext = rel.target.split(".").pop()?.toLowerCase() ?? "";
+      const isMetafile = ext === "emf" || ext === "wmf";
       anchors.push({
         id,
         kind: "image",
         ...baseAnchor,
-        dataUrl: `data:${mimeFor(rel.target)};base64,${toBase64(bytes)}`,
+        // 图元文件先留空，交给 rasterizeMetafiles 异步转 PNG 再回填。
+        dataUrl: isMetafile ? undefined : `data:${mimeFor(rel.target)};base64,${toBase64(bytes)}`,
+        metafile: isMetafile ? bytes : undefined,
         name: nameMatch ? unescapeXml(nameMatch[1]) : "",
       });
       return;
@@ -300,6 +307,36 @@ export function parseNativeOverlay(extras: NativeExtras | null): NativeOverlay {
     overlay.commentCount += comments.length;
   }
   return overlay;
+}
+
+/** 把这张表里的 EMF/WMF 交给后端 GDI+ 光栅化，返回补好 dataUrl 的新覆盖层。 */
+export async function rasterizeMetafiles(overlay: NativeOverlay): Promise<NativeOverlay> {
+  const pending = Object.values(overlay.bySheet)
+    .flatMap((sheet) => sheet.anchors)
+    .filter((anchor) => anchor.metafile && !anchor.dataUrl);
+  if (!pending.length) return overlay;
+  const next: NativeOverlay = {
+    ...overlay,
+    bySheet: Object.fromEntries(
+      Object.entries(overlay.bySheet).map(([name, sheet]) => [name, { ...sheet, anchors: [...sheet.anchors] }]),
+    ),
+  };
+  for (const anchors of Object.values(next.bySheet)) {
+    for (let index = 0; index < anchors.anchors.length; index += 1) {
+      const anchor = anchors.anchors[index];
+      if (!anchor.metafile || anchor.dataUrl) continue;
+      try {
+        const base64 = await invoke<string>("rasterize_metafile", {
+          data: Array.from(anchor.metafile),
+          scale: 2,
+        });
+        if (base64) anchors.anchors[index] = { ...anchor, dataUrl: `data:image/png;base64,${base64}`, metafile: undefined };
+      } catch {
+        // 转换失败就保留空图；计数仍算进去，用户能看到“有图但显示不了”而不是静默丢图。
+      }
+    }
+  }
+  return next;
 }
 
 export type PixelBox = { left: number; top: number; width: number; height: number };

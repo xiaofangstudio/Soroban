@@ -1367,6 +1367,18 @@ input:focus-visible {
   user-select: none;
 }
 
+/* EMF/WMF 转 PNG 期间的占位：虚线框 + 格式名，不让图片凭空消失 */
+.native-drawing.native-image-pending {
+  border: 1px dashed #b9c6bd;
+  border-radius: 4px;
+  background: repeating-linear-gradient(45deg, #f6faf7 0 8px, #eef5f0 8px 16px);
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: #8aa192;
+}
+
 .native-chart {
   border: 1px solid #d8e2dc;
   background: #fff;

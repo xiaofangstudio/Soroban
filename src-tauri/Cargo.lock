@@ -3275,7 +3275,7 @@ dependencies = [
 
 [[package]]
 name = "soroban"
-version = "1.15.6"
+version = "1.15.9"
 dependencies = [
  "arboard",
  "csv",

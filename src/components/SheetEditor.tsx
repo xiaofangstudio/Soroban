@@ -60,7 +60,8 @@ import { copyText, readFileBytes } from "../lib/tauri";
 import { ChartCard, ChartStudio } from "./ChartLayer";
 import { CommentPanel, ImageCard } from "./Annotations";
 import { NativeDrawings } from "./NativeDrawings";
-import { EMPTY_OVERLAY, parseNativeOverlay } from "../lib/nativeView";
+import { prepareWorkbookForImport } from "../lib/importSanitize";
+import { EMPTY_OVERLAY, parseNativeOverlay, rasterizeMetafiles } from "../lib/nativeView";
 import type { NativeOverlay, SkeletonLike } from "../lib/nativeView";
 import { getNativeExtras } from "../lib/nativeExtras";
 import { SheetSkeletonService } from "@univerjs/sheets";
@@ -569,10 +570,17 @@ function normalizeSnapshot(snapshot: IWorkbookData): IWorkbookData {
   return normalizeLayout(normalizeFormulas(snapshot));
 }
 
-function xlsxToSnapshot(bytes: Uint8Array, name: string): Promise<IWorkbookData> {
+async function xlsxToSnapshot(bytes: Uint8Array, name: string): Promise<IWorkbookData> {
+  // 带 EMF/WMF 的包先洗一遍，否则桥接库会在错误重试里死循环，整张表卡在骨架屏
+  let prepared = bytes;
+  try {
+    prepared = await prepareWorkbookForImport(bytes, name);
+  } catch {
+    prepared = bytes;
+  }
   return new Promise((resolve, reject) => {
-    const owner = new ArrayBuffer(bytes.byteLength);
-    new Uint8Array(owner).set(bytes);
+    const owner = new ArrayBuffer(prepared.byteLength);
+    new Uint8Array(owner).set(prepared);
     const file = new File([owner], name || "workbook.xlsx", {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     });
@@ -2269,11 +2277,19 @@ export const SheetEditor = forwardRef<EditorHandle, Props>(function SheetEditor(
 
   /** 原生 drawing（图片/图表）与批注：打开时从原始包里解析，界面上只读叠加，不进模型。 */
   useEffect(() => {
+    let alive = true;
+    let base = EMPTY_OVERLAY;
     try {
-      setNativeOverlay(parseNativeOverlay(getNativeExtras(docPath, name)));
+      base = parseNativeOverlay(getNativeExtras(docPath, name));
     } catch {
-      setNativeOverlay(EMPTY_OVERLAY);
+      base = EMPTY_OVERLAY;
     }
+    setNativeOverlay(base);
+    // EMF/WMF 浏览器画不出来，交给后端转成 PNG 再补上
+    void rasterizeMetafiles(base).then((upgraded) => {
+      if (alive && upgraded !== base) setNativeOverlay(upgraded);
+    });
+    return () => { alive = false; };
   }, [docKey, docPath, name]);
 
   const nativeTotal = nativeOverlay.imageCount + nativeOverlay.chartCount + nativeOverlay.commentCount;

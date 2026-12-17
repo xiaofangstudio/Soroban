@@ -199,6 +199,19 @@ export const NativeDrawings = memo(function NativeDrawings({
             </div>
           );
         }
+        if (anchor.kind === "image" && !anchor.dataUrl) {
+          // EMF/WMF 正在后端转 PNG；真转不出来也要留个占位，不许整张图凭空消失
+          return (
+            <div
+              key={anchor.id}
+              className="native-drawing native-image native-image-pending"
+              style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+              title={`${anchor.name || "图元文件"}（正在转换）`}
+            >
+              <span>EMF</span>
+            </div>
+          );
+        }
         if (anchor.kind === "chart" && anchor.chart) {
           return (
             <div

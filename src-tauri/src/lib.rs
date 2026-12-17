@@ -53,6 +53,16 @@ fn write_document(path: String, data: Vec<u8>) -> Result<u64, String> {
     Ok(data.len() as u64)
 }
 
+/// 把 xlsx 里的 EMF/WMF 矢量图转成 PNG（base64），前端才能显示。
+/// GDI+ 转换是阻塞调用，必须丢到阻塞线程池，不能卡住界面。
+#[tauri::command]
+async fn rasterize_metafile(data: Vec<u8>, scale: Option<f32>) -> Result<String, String> {
+    let scale = scale.unwrap_or(2.0);
+    tauri::async_runtime::spawn_blocking(move || metafile::rasterize(&data, scale))
+        .await
+        .map_err(|error| format!("图元文件转换被中断：{error}"))?
+}
+
 #[tauri::command]
 fn file_exists(path: String) -> bool {
     PathBuf::from(path).is_file()
@@ -80,13 +90,15 @@ pub fn run() {
             write_document,
             file_exists,
             file_size,
-            copy_text
+            copy_text,
+            rasterize_metafile
         ])
         .run(tauri::generate_context!())
         .expect("运行 Soroban 时出错");
 }
 
 pub mod mcp;
+pub mod metafile;
 
 #[cfg(test)]
 mod tests {
